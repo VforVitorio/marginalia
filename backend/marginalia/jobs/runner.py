@@ -96,6 +96,8 @@ async def _run_and_publish(
                         _track_page(state, event)
                         if state.stopping:
                             break
+                        if event["type"] == "error":
+                            event = {**event, "pages": _snapshot(store.load(job_id))}
                         _publish(state, event)
             except asyncio.CancelledError:
                 if not state.stopping:
@@ -157,12 +159,12 @@ async def tail_job(store: JobStore, engine: OCREngine, job_id: str) -> AsyncGene
     if record.status == "stopped":
         yield {"type": "job_stopped", "pages": _snapshot(record)}
         return
-    if record.status in ("done", "error"):
+    if record.status == "done":
         yield {"type": "job_snapshot", "pages": _snapshot(record)}
-        if record.status == "done":
-            yield {"type": "job_done"}
-        else:
-            yield {"type": "error", "message": "OCR failed. Choose Retry OCR to try again."}
+        yield {"type": "job_done"}
+        return
+    if record.status == "error":
+        yield {"type": "error", "message": "OCR failed. Choose Retry OCR to try again.", "pages": _snapshot(record)}
         return
 
     state = start_runner(store, engine, job_id)

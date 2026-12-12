@@ -18,9 +18,9 @@ export type SseEvent =
   | { type: "job_snapshot" | "job_stopped"; pages: StreamPage[] }
   | { type: "page_started"; index: number }
   | { type: "page_delta"; index: number; text: string }
-  | { type: "page_done"; index: number }
+  | { type: "page_done"; index: number; markdown: string }
   | { type: "job_done" }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; pages: StreamPage[] };
 
 export interface SseHandlers {
   onEvent: (event: SseEvent) => void;

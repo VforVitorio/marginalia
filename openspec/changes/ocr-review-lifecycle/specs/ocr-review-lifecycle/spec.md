@@ -91,11 +91,17 @@ Review SHALL keep completed pages editable. It SHALL keep unfinished pages read-
 - **THEN** the API compares the expected completion flag with the stored flag and returns HTTP 409
 - **AND** Review keeps the unacknowledged draft and the export contains the completed OCR text
 
-#### Scenario: Two tabs edit the same completed transcript
+#### Scenario: Two tabs edit the same saved transcript
 
-- **WHEN** a completed page changes before an edit based on its old text reaches the API
+- **WHEN** a saved page changes before an edit based on its old text reaches the API
 - **THEN** the API compares the expected text with the stored text and returns HTTP 409
 - **AND** Review retains the draft and the page retains its acknowledged text
+
+#### Scenario: Edit the last visible prefix after a provider failure
+
+- **WHEN** a provider failure leaves the visible prefix different from the saved incomplete page
+- **THEN** Review keeps the visible prefix and uses the refreshed saved text for the next edit
+- **AND** Review requires the edit to be acknowledged before enabling Retry OCR
 
 ### Requirement: Export persisted transcription
 

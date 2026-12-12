@@ -122,7 +122,7 @@ class PageEdit(BaseModel):
 
     markdown: str
     expected_done: bool
-    expected_text: str | None = None
+    expected_text: str
 
 
 class ExportBody(BaseModel):

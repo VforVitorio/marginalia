@@ -449,7 +449,7 @@ async def test_reconnect_receives_the_active_prefix_then_only_future_deltas(tmp_
             engine.resume_page.set()
             assert [event async for event in reconnect] == [
                 {"type": "page_delta", "index": 2, "text": " suffix"},
-                {"type": "page_done", "index": 2},
+                {"type": "page_done", "index": 2, "markdown": "partial suffix"},
                 {"type": "job_done"},
             ]
     finally:

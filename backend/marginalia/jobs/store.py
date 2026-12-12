@@ -153,7 +153,7 @@ class JobStore:
                             raise PageEditConflictError("OCR changed this page. Reload Review before editing it again.")
                         if not page.done and record.status in ("pending", "running"):
                             raise PageEditConflictError("Stop OCR or wait for this page to finish before editing.")
-                        if expected_done and page.markdown != expected_text:
+                        if page.markdown != expected_text:
                             if page.markdown == markdown:
                                 return record
                             raise PageEditConflictError("Saved text changed. Reload Review before editing it again.")

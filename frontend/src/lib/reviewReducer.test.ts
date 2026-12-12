@@ -52,8 +52,8 @@ describe("applyPageEvent", () => {
 
   it("page_done marks done and clears streaming", () => {
     const streaming = applyPageEvent(pages(), { type: "page_started", index: 1 });
-    const next = applyPageEvent(streaming, { type: "page_done", index: 1 });
-    expect(next[0]).toMatchObject({ done: true, streaming: false });
+    const next = applyPageEvent(streaming, { type: "page_done", index: 1, markdown: "Persisted transcript" });
+    expect(next[0]).toMatchObject({ done: true, streaming: false, markdown: "Persisted transcript" });
   });
 
   it("keeps the untouched page object referentially stable", () => {
@@ -65,14 +65,15 @@ describe("applyPageEvent", () => {
   it("job_done and errors before any streaming leave pages unchanged", () => {
     const before = pages();
     expect(applyPageEvent(before, { type: "job_done" })).toBe(before);
-    expect(applyPageEvent(before, { type: "error", message: "boom" })).toBe(before);
+    expect(applyPageEvent(before, { type: "error", message: "boom", pages: before })).toBe(before);
   });
 
   it("a provider error unlocks the active page and preserves its visible text", () => {
     const before = pages();
     before[1] = { ...before[1], streaming: true };
 
-    const next = applyPageEvent(before, { type: "error", message: "provider failed" });
+    const persisted = [before[0], { ...before[1], markdown: "Earlier saved text", streaming: false }];
+    const next = applyPageEvent(before, { type: "error", message: "provider failed", pages: persisted });
 
     expect(next[0]).toBe(before[0]);
     expect(next[1]).toEqual({ index: 2, markdown: "hello", done: false, streaming: false });
@@ -80,7 +81,7 @@ describe("applyPageEvent", () => {
 
   it("an event for an unknown page index is a no-op on content", () => {
     const before = pages();
-    const next = applyPageEvent(before, { type: "page_done", index: 99 });
+    const next = applyPageEvent(before, { type: "page_done", index: 99, markdown: "" });
     expect(next.map((p) => p.done)).toEqual([false, false]);
   });
 });

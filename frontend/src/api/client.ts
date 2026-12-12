@@ -320,7 +320,7 @@ export async function updatePageMarkdown(
   pageIndex: number,
   markdown: string,
   expectedDone: boolean,
-  expectedText: string | null,
+  expectedText: string,
 ): Promise<void> {
   return apiFetch<void>(`/jobs/${jobId}/pages/${pageIndex}`, {
     method: "PUT",

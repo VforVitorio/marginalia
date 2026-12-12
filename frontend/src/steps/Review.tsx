@@ -32,7 +32,7 @@ interface ReviewProps {
 
 interface PageEditBase {
   expectedDone: boolean;
-  expectedText: string | null;
+  expectedText: string;
 }
 
 interface PageEdit {
@@ -75,6 +75,14 @@ export function Review({
   const pendingSaves = useRef(new Map<number, PageEdit>());
   const saveRequests = useRef(new Map<number, Promise<void>>());
 
+  const rememberPersistedPages = useCallback((persisted: Pick<StreamPage, "index" | "done" | "markdown">[]) => {
+    for (const page of persisted) {
+      if (!editedPages.current.has(page.index)) {
+        editBases.current.set(page.index, { expectedDone: page.done, expectedText: page.markdown });
+      }
+    }
+  }, []);
+
   // ── Initial state fetch ──────────────────────────────────────────────────
 
   useEffect(() => {
@@ -82,6 +90,7 @@ export function Review({
     getJob(jobId)
       .then((job) => {
         if (!active) return;
+        rememberPersistedPages(job.pages);
         setPages(savedPages(job.pages));
         if (job.status === "done" || job.status === "stopped" || job.status === "error") setOcrStatus(job.status);
       })
@@ -99,7 +108,7 @@ export function Review({
     return () => {
       active = false;
     };
-  }, [jobId, loadAttempt]);
+  }, [jobId, loadAttempt, rememberPersistedPages]);
 
   // ── SSE stream ───────────────────────────────────────────────────────────
 
@@ -137,7 +146,7 @@ export function Review({
   }, [applyDeltaBuffer]);
 
   const applySnapshot = useCallback(
-    (event: Extract<SseEvent, { pages: StreamPage[] }>) => {
+    (event: Extract<SseEvent, { type: "job_snapshot" | "job_stopped" }>) => {
       flushDeltaBufferNow();
       for (const page of event.pages) {
         if (page.streaming) {
@@ -145,10 +154,11 @@ export function Review({
           editBases.current.delete(page.index);
         }
       }
+      rememberPersistedPages(event.pages.filter((page) => !page.streaming));
       const edits = new Set(editedPages.current);
       setPages((prev) => applyPageEvent(prev, event, edits));
     },
-    [flushDeltaBufferNow],
+    [flushDeltaBufferNow, rememberPersistedPages],
   );
 
   const handleSseEvent = useCallback(
@@ -177,6 +187,7 @@ export function Review({
         }
       } else if (event.type === "page_done") {
         flushDeltaBufferNow();
+        rememberPersistedPages([{ index: event.index, markdown: event.markdown, done: true }]);
         setPages((prev) => applyPageEvent(prev, event));
       } else if (event.type === "job_done") {
         flushDeltaBufferNow();
@@ -185,12 +196,14 @@ export function Review({
       } else if (event.type === "error") {
         flushDeltaBufferNow();
         streamClosed.current = true;
-        setPages((prev) => applyPageEvent(prev, event));
+        rememberPersistedPages(event.pages);
+        const edits = new Set(editedPages.current);
+        setPages((prev) => applyPageEvent(prev, event, edits));
         setStreamError(event.message);
         setOcrStatus("error");
       }
     },
-    [applyDeltaBuffer, applySnapshot, flushDeltaBufferNow],
+    [applyDeltaBuffer, applySnapshot, flushDeltaBufferNow, rememberPersistedPages],
   );
 
   useJobStream(
@@ -280,7 +293,7 @@ export function Review({
         try {
           await updatePageMarkdown(jobId, pageIndex, edit.markdown, edit.base.expectedDone, edit.base.expectedText);
           // A queued edit in this Review session can build on its acknowledged predecessor.
-          if (edit.base.expectedDone) edit.base.expectedText = edit.markdown;
+          edit.base.expectedText = edit.markdown;
         } catch (err) {
           failure = { type: "error", message: err instanceof Error ? err.message : "Save failed.", edit };
         }
@@ -313,11 +326,8 @@ export function Review({
 
   const handleMarkdownChange = useCallback(
     (page: StreamPage, markdown: string) => {
-      let base = editBases.current.get(page.index);
-      if (!base || base.expectedDone !== page.done) {
-        base = { expectedDone: page.done, expectedText: page.done ? page.markdown : null };
-        editBases.current.set(page.index, base);
-      }
+      const base = editBases.current.get(page.index);
+      if (!base || base.expectedDone !== page.done) return;
       editedPages.current.add(page.index);
       setPages((prev) =>
         prev.map((item) => (item.index === page.index ? { ...item, markdown } : item)),
@@ -331,7 +341,7 @@ export function Review({
   const activeEditable =
     active !== undefined &&
     canEditReviewPage(ocrStatus, active) &&
-    (active.done || pendingAction !== "resume");
+    (active.done || pendingAction === null);
 
   // Bound to the active page, so it's a new reference only when the user
   // switches pages — not on every render triggered by streaming elsewhere.
@@ -386,6 +396,11 @@ export function Review({
     error: "OCR failed. Check the selected provider and model.",
     disconnected: "OCR disconnected. Reconnect to see current progress.",
   }[ocrStatus];
+  const hasIncompleteText = pages.some((page) => !page.done && page.markdown.trim() !== "");
+  const restartNotice =
+    hasIncompleteText && (ocrStatus === "stopped" || ocrStatus === "error")
+      ? "Restarting OCR replaces unfinished text."
+      : null;
 
   if (initialLoading) {
     return (
@@ -427,6 +442,7 @@ export function Review({
           <p className="text-xs text-muted mt-0.5" role="status">
             {statusText}
             {savingEdits && " Saving edits…"}
+            {restartNotice && ` ${restartNotice}`}
           </p>
         </div>
 
@@ -469,7 +485,7 @@ export function Review({
           </button>
         )}
         {ocrStatus === "disconnected" && (
-          <button className="btn-secondary" onClick={reconnect} disabled={pendingAction !== null}>
+          <button className="btn-secondary" onClick={reconnect} disabled={pendingWork}>
             Reconnect
           </button>
         )}

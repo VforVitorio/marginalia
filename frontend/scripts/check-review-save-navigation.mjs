@@ -45,7 +45,8 @@ const putGate = new Promise((resolvePut) => {
 
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage({ reducedMotion: "reduce" });
+  const context = await browser.newContext({ reducedMotion: "reduce" });
+  const page = await context.newPage();
   const consoleErrors = [];
   page.on("console", (message) => {
     if (message.type() === "error") {
@@ -67,10 +68,12 @@ try {
   const stopped = await page.request.post(`${jobUrl}/stop`);
   assert.ok(stopped.ok(), await stopped.text());
   assert.equal((await stopped.json()).status, "stopped");
-  const seed = await page.request.put(pageUrl, { data: { markdown: originalMarkdown, expected_done: false } });
+  const seed = await page.request.put(pageUrl, {
+    data: { markdown: originalMarkdown, expected_done: false, expected_text: "" },
+  });
   assert.ok(seed.ok(), await seed.text());
 
-  await page.addInitScript((activeJob) => {
+  await context.addInitScript((activeJob) => {
     localStorage.setItem("marginalia.onboarded", "1");
     localStorage.setItem("marginalia.activeJob", JSON.stringify(activeJob));
   }, job);
@@ -79,7 +82,7 @@ try {
     if (route.request().method() !== "PUT") return route.continue();
     const edit = route.request().postDataJSON();
     assert.equal(edit.expected_done, false);
-    assert.equal(edit.expected_text, null);
+    assert.equal(edit.expected_text, originalMarkdown);
     putAttempts += 1;
     if (putAttempts !== 1) return route.continue();
     await putGate;
@@ -94,9 +97,13 @@ try {
   const exportButton = page.getByRole("button", { name: "Export partial transcript →", exact: true });
   await expect(page.getByText(originalMarkdown, { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Resume OCR" })).toBeVisible();
+  await expect(page.getByText(/Restarting OCR replaces unfinished text\./)).toBeVisible();
   if (screenshotPath) await page.screenshot({ path: screenshotPath, fullPage: true });
   await expect(back).toBeEnabled();
   await expect(stepImport).toBeVisible();
+  const staleTab = await context.newPage();
+  await staleTab.goto(url, { waitUntil: "domcontentloaded" });
+  await expect(staleTab.getByText(originalMarkdown, { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Edit transcript" }).click();
   await page.getByRole("textbox", { name: "Markdown editor" }).fill(editedMarkdown);
@@ -123,6 +130,16 @@ try {
   await expect(stepImport).toBeVisible();
   await expect(stepExport).toBeVisible();
 
+  const staleMarkdown = "Obsolete draft in another stopped tab.";
+  await staleTab.getByRole("button", { name: "Edit transcript" }).click();
+  const stalePut = staleTab.waitForResponse(pageUrl);
+  const staleEditor = staleTab.getByRole("textbox", { name: "Markdown editor" });
+  await staleEditor.fill(staleMarkdown);
+  assert.equal((await stalePut).status(), 409);
+  await expect(staleTab.getByText(/Saved text changed/)).toBeVisible();
+  await expect(staleEditor).toHaveValue(staleMarkdown);
+  await staleTab.close();
+
   await back.click();
   await progress.getByRole("button", { name: "Go to Review" }).click();
   await expect(page.getByText(editedMarkdown, { exact: true })).toBeVisible();
@@ -143,7 +160,7 @@ try {
     return !simulatedSaveFailure && !unsetScanFolder;
   });
   assert.deepEqual(unexpectedErrors, []);
-  console.log("Review navigation stayed blocked through save failure and export contained the acknowledged edit.");
+  console.log("Review kept the stale draft visible and exported the acknowledged edit.");
 } finally {
   releasePut();
   await browser.close();

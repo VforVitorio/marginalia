@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import pymupdf
+import pytest
 from fastapi.testclient import TestClient
 from starlette.types import Receive, Scope, Send
 
@@ -129,7 +130,8 @@ def test_separate_scanned_job_exports_preserve_both_transcripts_and_the_index(tm
         assert stopped.status_code == 200
         assert stopped.json()["status"] == "stopped"
         edited = client.put(
-            f"/api/jobs/{job_id}/pages/1", json={"markdown": f"Transcript of {name}", "expected_done": False}
+            f"/api/jobs/{job_id}/pages/1",
+            json={"markdown": f"Transcript of {name}", "expected_done": False, "expected_text": ""},
         )
         assert edited.status_code == 200
         exported = client.post(
@@ -161,7 +163,8 @@ def test_export_returns_conflict_for_existing_vault_note(tmp_path, monkeypatch) 
     stopped = client.post(f"/api/jobs/{job_id}/stop")
     assert stopped.status_code == 200
     edited = client.put(
-        f"/api/jobs/{job_id}/pages/1", json={"markdown": "Transcript to preserve", "expected_done": False}
+        f"/api/jobs/{job_id}/pages/1",
+        json={"markdown": "Transcript to preserve", "expected_done": False, "expected_text": ""},
     )
     assert edited.status_code == 200
 
@@ -428,7 +431,7 @@ async def test_running_export_is_rejected_and_confirmed_stop_exports_saved_prefi
         stale_state = (await stale_tab.get(job_url)).json()
         assert stale_state["status"] == "stopped"
         assert stale_state["pages"][0]["done"] is False
-        edit = {"markdown": "stale tab edit", "expected_done": False}
+        edit = {"markdown": "stale tab edit", "expected_done": False, "expected_text": "saved partial prefix"}
         resumed = await client.post(f"{job_url}/resume")
         assert resumed.json()["status"] == "pending"
         assert (await stale_tab.put(f"{job_url}/pages/1", json=edit)).status_code == 409
@@ -473,7 +476,9 @@ async def test_failed_job_keeps_saved_correction_until_explicit_retry(tmp_path, 
         assert engine.calls == 1
 
         correction = "saved correction after failure"
-        edited = await client.put(f"{job_url}/pages/1", json={"markdown": correction, "expected_done": False})
+        edited = await client.put(
+            f"{job_url}/pages/1", json={"markdown": correction, "expected_done": False, "expected_text": ""}
+        )
         assert edited.status_code == 200
         observer = await client.get(f"{job_url}/stream")
         assert correction in observer.text
@@ -510,7 +515,12 @@ async def test_edit_started_on_incomplete_page_conflicts_if_ocr_finishes_before_
         assert draft["done"] is False
         pending_edit = asyncio.create_task(
             editing_tab.put(
-                f"{job_url}/pages/1", json={"markdown": "stale manual draft", "expected_done": draft["done"]}
+                f"{job_url}/pages/1",
+                json={
+                    "markdown": "stale manual draft",
+                    "expected_done": draft["done"],
+                    "expected_text": draft["markdown"],
+                },
             )
         )
 
@@ -535,7 +545,8 @@ async def test_edit_started_on_incomplete_page_conflicts_if_ocr_finishes_before_
         assert "stale manual draft" not in note
 
 
-async def test_second_edit_from_same_completed_snapshot_is_rejected(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("completed", [True, False], ids=["completed", "stopped"])
+async def test_second_edit_from_same_snapshot_is_rejected(tmp_path, monkeypatch, completed: bool) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setitem(app.dependency_overrides, get_active_engine, _FakeEngine)
     transport = httpx.ASGITransport(app=app)
@@ -546,10 +557,14 @@ async def test_second_edit_from_same_completed_snapshot_is_rejected(tmp_path, mo
         created = await first_tab.post("/api/jobs", files={"file": ("note.pdf", _one_page_pdf(), "application/pdf")})
         job_url = f"/api/jobs/{created.json()['job_id']}"
         page_url = f"{job_url}/pages/1"
-        assert '"type": "job_done"' in (await first_tab.get(f"{job_url}/stream")).text
+        if completed:
+            assert '"type": "job_done"' in (await first_tab.get(f"{job_url}/stream")).text
+        else:
+            assert (await first_tab.post(f"{job_url}/stop")).json()["status"] == "stopped"
         first_snapshot = (await first_tab.get(job_url)).json()["pages"][0]
         second_snapshot = (await second_tab.get(job_url)).json()["pages"][0]
         assert first_snapshot == second_snapshot
+        assert first_snapshot["done"] is completed
         expected = {"expected_done": first_snapshot["done"], "expected_text": first_snapshot["markdown"]}
 
         first = await first_tab.put(page_url, json={"markdown": "First correction", **expected})
@@ -559,3 +574,9 @@ async def test_second_edit_from_same_completed_snapshot_is_rejected(tmp_path, mo
         stale = await second_tab.put(page_url, json={"markdown": "Second correction", **expected})
         assert stale.status_code == 409
         assert (await first_tab.get(job_url)).json()["pages"][0]["markdown"] == "First correction"
+        export_body = {"vault_path": str(tmp_path / "vault"), "strategies": ["mirror"]}
+        exported = await first_tab.post(f"{job_url}/export", json=export_body)
+        assert exported.status_code == 200
+        markdown = Path(exported.json()["written"][0]).read_text(encoding="utf-8")
+        assert "First correction" in markdown
+        assert "Second correction" not in markdown

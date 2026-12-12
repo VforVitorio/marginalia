@@ -15,6 +15,21 @@ export function canEditReviewPage(status: OcrStatus, page: StreamPage): boolean 
   return !page.streaming && (page.done || status === "stopped" || status === "error");
 }
 
+function reconcilePages(
+  pages: StreamPage[],
+  snapshot: StreamPage[],
+  preserve?: ReadonlySet<number>,
+): StreamPage[] {
+  if (!preserve?.size) return snapshot;
+  const localMarkdown = new Map(
+    pages.filter((page) => preserve.has(page.index)).map((page) => [page.index, page.markdown]),
+  );
+  return snapshot.map((page) => {
+    const markdown = localMarkdown.get(page.index);
+    return page.streaming || markdown === undefined ? page : { ...page, markdown };
+  });
+}
+
 /**
  * Reconcile a snapshot or apply a live page update. Locally edited pages keep
  * their current Markdown when a snapshot arrives.
@@ -26,16 +41,8 @@ export function applyPageEvent(
 ): StreamPage[] {
   switch (event.type) {
     case "job_snapshot":
-    case "job_stopped": {
-      if (!editedPages?.size) return event.pages;
-      const localMarkdown = new Map(
-        pages.filter((page) => editedPages.has(page.index)).map((page) => [page.index, page.markdown]),
-      );
-      return event.pages.map((page) => ({
-        ...page,
-        markdown: page.streaming ? page.markdown : (localMarkdown.get(page.index) ?? page.markdown),
-      }));
-    }
+    case "job_stopped":
+      return reconcilePages(pages, event.pages, editedPages);
     case "page_started":
       return pages.map((page) =>
         page.index === event.index && !page.done ? { ...page, markdown: "", streaming: true } : page,
@@ -48,11 +55,16 @@ export function applyPageEvent(
       );
     case "page_done":
       return pages.map((page) =>
-        page.index === event.index ? { ...page, done: true, streaming: false } : page,
+        page.index === event.index ? { ...page, markdown: event.markdown, done: true, streaming: false } : page,
       );
-    case "error":
-      if (!pages.some((page) => page.streaming)) return pages;
-      return pages.map((page) => (page.streaming ? { ...page, streaming: false } : page));
+    case "error": {
+      const preserve = new Set(editedPages);
+      const incomplete = new Set(event.pages.filter((page) => !page.done).map((page) => page.index));
+      for (const page of pages) {
+        if (page.streaming && incomplete.has(page.index)) preserve.add(page.index);
+      }
+      return reconcilePages(pages, event.pages, preserve);
+    }
     default:
       return pages;
   }
