@@ -125,6 +125,9 @@ def test_separate_scanned_job_exports_preserve_both_transcripts_and_the_index(tm
         job_id = created.json()["job_id"]
         edited = client.put(f"/api/jobs/{job_id}/pages/1", json={"markdown": f"Transcript of {name}"})
         assert edited.status_code == 200
+        stopped = client.post(f"/api/jobs/{job_id}/stop")
+        assert stopped.status_code == 200
+        assert stopped.json()["status"] == "stopped"
         exported = client.post(
             f"/api/jobs/{job_id}/export",
             json={"vault_path": str(vault), "strategies": ["wikilinks"]},
@@ -151,6 +154,10 @@ def test_export_returns_conflict_for_existing_vault_note(tmp_path, monkeypatch) 
     created = client.post("/api/jobs", files={"file": ("lecture.pdf", _one_page_pdf(), "application/pdf")})
     assert created.status_code == 200
     job_id = created.json()["job_id"]
+    edited = client.put(f"/api/jobs/{job_id}/pages/1", json={"markdown": "Transcript to preserve"})
+    assert edited.status_code == 200
+    stopped = client.post(f"/api/jobs/{job_id}/stop")
+    assert stopped.status_code == 200
 
     response = client.post(
         f"/api/jobs/{job_id}/export",
