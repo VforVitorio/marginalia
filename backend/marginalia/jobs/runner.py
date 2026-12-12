@@ -1,15 +1,7 @@
-"""Decouple OCR execution from any single SSE request (AR-01) via an in-process runner registry.
+"""Run OCR independently of SSE connections and share progress with connected clients.
 
-Before this module, ``GET /jobs/{id}/stream`` *was* the OCR trigger: the route fed ``run_ocr``
-straight into the HTTP response, so closing the tab (or a network drop) stopped the OCR itself —
-it only resumed on the next reconnect. That made a client's connection the source of truth for
-whether transcription was happening, which is backwards: a background job shouldn't die because
-nobody's watching, and multiple tabs watching the same job shouldn't double the OCR cost.
-
-This module fixes that by giving each job's OCR run its own ``asyncio.Task`` that outlives any
-individual request: ``start_runner`` spawns (or reuses) that task, and ``tail_job`` is a read-only
-observer that replays already-done pages from disk, then fans in on the runner's live events.
-Disconnecting only detaches an observer — it never touches the runner task.
+Each job has one background task. New subscribers receive a page snapshot before the
+live events, and disconnecting removes only the subscriber. Stop cancels the shared task.
 
 # ponytail: in-process registry (a module-level dict), fine for marginalia's single-user,
 # single-worker posture (docs/ARCHITECTURE.md). A real broker (Redis pub/sub, a separate worker
@@ -19,16 +11,14 @@ Disconnecting only detaches an observer — it never touches the runner task.
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Final, cast
 
 from marginalia.jobs.service import PAGE_TIMEOUT_S, run_ocr
-from marginalia.jobs.store import JobStore
+from marginalia.jobs.store import JobRecord, JobStore
 from marginalia.ocr.engine import OCREngine
-
-logger = logging.getLogger(__name__)
 
 # Marks the end of a runner's event stream for every subscriber. A plain ``object()`` (not a dict)
 # so it can never collide with a real job event, which is always a dict with a "type" key.
@@ -37,14 +27,14 @@ _SENTINEL: Final[object] = object()
 
 @dataclass
 class RunnerState:
-    """One in-flight OCR run for a job: its background task plus the live subscriber fan-out.
+    """Track one OCR task, its current page, and the queues receiving its events."""
 
-    ``subscribers`` is mutated by ``tail_job`` (add on connect, discard on disconnect); the
-    runner task only ever reads it, to publish each event to whoever's currently subscribed.
-    """
-
-    task: asyncio.Task[None]
+    task: asyncio.Task[None] = field(init=False)
     subscribers: set[asyncio.Queue[object]] = field(default_factory=set)
+    active_page: int | None = None
+    active_chunks: list[str] = field(default_factory=list)
+    started: bool = False
+    stopping: bool = False
 
 
 _runners: dict[str, RunnerState] = {}
@@ -62,25 +52,31 @@ def start_runner(
     prompt: str | None = None,
     page_timeout: float = PAGE_TIMEOUT_S,
 ) -> RunnerState:
-    """Ensure exactly one OCR run is in flight for ``job_id``; return its (possibly reused) state.
-
-    Idempotent: calling this while a runner is already live for the job returns the SAME state
-    instead of starting a second OCR pass. That's what lets several SSE streams (a second tab, a
-    reconnect racing the original one) safely tail one job — replacing the old ``409`` guard that
-    used to reject a second stream outright.
-
-    The task is fire-and-forget: nothing here awaits it, so whatever caller triggered this (an
-    HTTP request handler) can return, disconnect, or even be cancelled without affecting the OCR
-    run. That decoupling is the whole point of AR-01 — see the module docstring.
-    """
+    """Start an OCR run or return the existing task, including while it is stopping."""
     existing = _runners.get(job_id)
     if existing is not None and not existing.task.done():
         return existing
-    subscribers: set[asyncio.Queue[object]] = set()
-    task = asyncio.ensure_future(_run_and_publish(store, engine, job_id, prompt, page_timeout, subscribers))
-    state = RunnerState(task=task, subscribers=subscribers)
+    state = RunnerState()
+    state.task = asyncio.create_task(_run_and_publish(store, engine, job_id, prompt, page_timeout, state))
     _runners[job_id] = state
     return state
+
+
+async def stop_runner(store: JobStore, job_id: str) -> JobRecord:
+    """Wait for cancellation and return the persisted state of the stopped job."""
+    state = get_runner(job_id)
+    if state is not None:
+        if not state.stopping:
+            state.stopping = True
+            # A task cancelled before its coroutine starts cannot run its cleanup.
+            if state.started:
+                state.task.cancel()
+        await asyncio.shield(state.task)
+        return store.load(job_id)
+    record = store.load(job_id)
+    if record.status in ("pending", "running"):
+        return store.set_status(job_id, "stopped")
+    return record
 
 
 async def _run_and_publish(
@@ -89,63 +85,102 @@ async def _run_and_publish(
     job_id: str,
     prompt: str | None,
     page_timeout: float,
-    subscribers: set[asyncio.Queue[object]],
+    state: RunnerState,
 ) -> None:
-    """Drive ``run_ocr`` to completion, fanning out each event to every current subscriber.
-
-    Runs independently of any HTTP request: started once by ``start_runner`` and never cancelled
-    by a subscriber disconnecting (``tail_job`` only ever discards itself from ``subscribers``).
-    All of ``run_ocr``'s existing guarantees — resume/skip-done, the preflight check, the per-page
-    timeout, named error messages, and the disconnect-safe status reset in its own ``finally`` —
-    are untouched; this only changes *who drives* the generator and *how many* listeners see it.
-    """
+    state.started = True
     try:
-        async for event in run_ocr(store, engine, job_id, prompt, page_timeout):
-            for queue in subscribers:
-                queue.put_nowait(event)
+        if not state.stopping:
+            try:
+                async with aclosing(run_ocr(store, engine, job_id, prompt, page_timeout)) as events:
+                    async for event in events:
+                        _track_page(state, event)
+                        if state.stopping:
+                            break
+                        if event["type"] == "error":
+                            event = {**event, "pages": _snapshot(store.load(job_id))}
+                        _publish(state, event)
+            except asyncio.CancelledError:
+                if not state.stopping:
+                    raise
+        if state.stopping:
+            _publish_stopped(store, job_id, state)
     finally:
-        for queue in subscribers:
-            queue.put_nowait(_SENTINEL)
-        # Only drop the registry entry if it's still this task's — defensive, since a single
-        # in-process worker means start_runner never replaces a live entry in practice.
+        _publish(state, _SENTINEL)
         current = _runners.get(job_id)
-        if current is not None and current.task is asyncio.current_task():
+        if current is state:
             del _runners[job_id]
 
 
+def _track_page(state: RunnerState, event: dict) -> None:
+    if event["type"] == "page_started":
+        state.active_page = event["index"]
+        state.active_chunks.clear()
+    elif event["type"] == "page_delta":
+        state.active_chunks.append(event["text"])
+    elif event["type"] == "page_done":
+        state.active_page = None
+        state.active_chunks.clear()
+
+
+def _publish(state: RunnerState, event: object) -> None:
+    for queue in state.subscribers:
+        queue.put_nowait(event)
+
+
+def _snapshot(record: JobRecord, state: RunnerState | None = None) -> list[dict]:
+    active_page = state.active_page if state is not None else None
+    prefix = "".join(state.active_chunks) if state is not None else ""
+    return [
+        {
+            "index": page.index,
+            "markdown": prefix if page.index == active_page else page.markdown,
+            "done": page.done,
+            "streaming": page.index == active_page,
+        }
+        for page in record.pages
+    ]
+
+
+def _publish_stopped(store: JobStore, job_id: str, state: RunnerState) -> None:
+    if state.active_page is None:
+        record = store.load(job_id)
+    else:
+        record = store.save_page_markdown(job_id, state.active_page, "".join(state.active_chunks))
+    if record.status == "done":
+        _publish(state, {"type": "job_done"})
+    else:
+        stopped = store.set_status(job_id, "stopped")
+        _publish(state, {"type": "job_stopped", "pages": _snapshot(stopped)})
+
+
 async def tail_job(store: JobStore, engine: OCREngine, job_id: str) -> AsyncGenerator[dict, None]:
-    """Observe a job's OCR: replay already-done pages from disk, then tail the live run (AR-01).
+    """Send current page state, then observe live OCR events until the run ends."""
+    record = store.load(job_id)
+    if record.status == "stopped":
+        yield {"type": "job_stopped", "pages": _snapshot(record)}
+        return
+    if record.status == "done":
+        yield {"type": "job_snapshot", "pages": _snapshot(record)}
+        yield {"type": "job_done"}
+        return
+    if record.status == "error":
+        yield {"type": "error", "message": "OCR failed. Choose Retry OCR to try again.", "pages": _snapshot(record)}
+        return
 
-    This is the read-only half of the decoupling — it starts (or reuses) the job's background
-    runner and never triggers OCR by itself. A late subscriber (a fresh tab, a reconnect) first
-    catches up on whatever's already ``done`` on disk, replayed as the same
-    page_started/page_delta(full text)/page_done triple a live run would have sent, then receives
-    the runner's live events until a terminal one (``job_done``/``error``).
-
-    Disconnecting — this generator being closed by Starlette when the client goes away — only
-    unsubscribes via the ``finally`` below; the runner keeps OCRing to disk for whoever else is
-    watching, or no one. (The alternative, pausing/cancelling a runner once it has zero
-    subscribers, was considered and rejected: it would resurrect the old "closing the tab stops
-    OCR" bug this module exists to fix, and it isn't needed for a single local user.)
-    """
     state = start_runner(store, engine, job_id)
     queue: asyncio.Queue[object] = asyncio.Queue()
     state.subscribers.add(queue)
     try:
-        record = store.load(job_id)
-        for page in record.pages:
-            if not page.done:
-                continue
-            yield {"type": "page_started", "index": page.index}
-            yield {"type": "page_delta", "index": page.index, "text": page.markdown}
-            yield {"type": "page_done", "index": page.index}
+        # Snapshot and subscription share an event-loop turn, so buffered deltas start
+        # immediately after the prefix captured here.
+        yield {"type": "job_snapshot", "pages": _snapshot(record, state)}
         while True:
             item = await queue.get()
             if item is _SENTINEL:
                 return
             event = cast(dict, item)
             yield event
-            if event["type"] in ("job_done", "error"):
+            if event["type"] in ("job_done", "job_stopped", "error"):
                 return
     finally:
         state.subscribers.discard(queue)

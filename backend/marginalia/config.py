@@ -14,6 +14,7 @@ import logging
 import os
 import tomllib
 from pathlib import Path
+from tempfile import mkstemp
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -134,15 +135,12 @@ def save_settings(settings: Settings, path: Path = SETTINGS_PATH) -> None:
 
 
 def write_text_atomic(path: Path, text: str, *, encoding: str = "utf-8") -> None:
-    """Write ``text`` to ``path`` without ever leaving a truncated file behind (BE-12).
-
-    Writes to a sibling temp file first, then ``os.replace`` swaps it into place — atomic on
-    both POSIX and Windows as long as source and destination share a filesystem, which the
-    same-directory temp file guarantees. A crash or power-cut mid-write leaves the temp file
-    corrupt and ``path`` untouched, instead of truncating ``path`` itself into invalid JSON that
-    would otherwise 500 on the next read. Shared by ``save_settings`` above and
-    ``jobs.store.JobStore._write``.
-    """
-    tmp_path = path.with_name(f"{path.name}.tmp")
-    tmp_path.write_text(text, encoding=encoding)
-    os.replace(tmp_path, path)
+    """Replace a text file through a unique sibling temporary file."""
+    descriptor, temporary_name = mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    temporary_path = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding=encoding) as temporary_file:
+            temporary_file.write(text)
+        os.replace(temporary_path, path)
+    finally:
+        temporary_path.unlink(missing_ok=True)

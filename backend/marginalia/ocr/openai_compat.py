@@ -28,6 +28,10 @@ _WRITE_TIMEOUT_S = 30.0
 _POOL_TIMEOUT_S = 10.0
 
 
+class OCRStreamError(RuntimeError):
+    """The provider failed to complete the transcription stream."""
+
+
 class OpenAICompatEngine:
     """OCR backend over the OpenAI-compatible API. Satisfies the ``OCREngine`` Protocol."""
 
@@ -78,10 +82,27 @@ class OpenAICompatEngine:
             ) as resp,
         ):
             resp.raise_for_status()
+            finished = False
             async for line in resp.aiter_lines():
-                chunk = parse_sse_delta(line)
+                field, _, value = line.partition(":")
+                value = value.strip()
+                if field == "event" and value == "error":
+                    raise OCRStreamError("Provider sent an SSE error event.")
+                if field != "data":
+                    continue
+                if value == "[DONE]":
+                    return
+
+                chunk, finish_reason = _parse_sse_chunk(value)
                 if chunk:
                     yield chunk
+                if finish_reason == "stop":
+                    finished = True
+                elif finish_reason:
+                    raise OCRStreamError("Provider stopped before completing the transcription.")
+
+            if not finished:
+                raise OCRStreamError("Provider stream ended without a completion signal.")
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
@@ -105,23 +126,23 @@ class OpenAICompatEngine:
         }
 
 
-def parse_sse_delta(line: str) -> str | None:
-    """Extract the text from a chat-completions SSE line. ``None`` if it carries no text.
-
-    OpenAI shape: ``data: {"choices":[{"delta":{"content":"..."}}]}``. Keep-alive lines, the
-    ``[DONE]`` sentinel and JSON without content all return ``None``.
-    """
-    if not line.startswith("data:"):
-        return None
-    data = line[len("data:") :].strip()
-    if not data or data == "[DONE]":
-        return None
+def _parse_sse_chunk(data: str) -> tuple[str | None, str | None]:
+    """Return the text and finish reason from a chat-completions data field."""
+    if not data:
+        return None, None
     try:
         payload = json.loads(data)
     except json.JSONDecodeError:
-        logger.debug("Unparseable SSE line: %r", line)
-        return None
+        logger.debug("Unparseable SSE data: %r", data)
+        return None, None
+    if not isinstance(payload, dict):
+        return None, None
+    if payload.get("error") is not None:
+        raise OCRStreamError("Provider sent an error in the transcription stream.")
+
     choices = payload.get("choices") or []
     if not choices:
-        return None
-    return choices[0].get("delta", {}).get("content")
+        return None, None
+    choice = choices[0]
+    delta = choice.get("delta") or {}
+    return delta.get("content"), choice.get("finish_reason")

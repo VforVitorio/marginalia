@@ -12,7 +12,7 @@
  * input. If none are found the chip row is hidden.
  */
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   exportJob,
   getVaultSuggestions,
@@ -46,24 +46,26 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
   const [result, setResult] = useState<ExportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [vaultSuggestions, setVaultSuggestions] = useState<string[]>([]);
-  const [detectingVaults, setDetectingVaults] = useState(false);
+  const [detectingVaults, setDetectingVaults] = useState(true);
 
-  async function detectVaults() {
-    setDetectingVaults(true);
-    try {
-      const suggestions = await getVaultSuggestions();
-      setVaultSuggestions(suggestions);
-    } catch {
-      // Silently ignore — suggestions are best-effort.
-    } finally {
-      setDetectingVaults(false);
-    }
-  }
+  const loadVaultSuggestions = useCallback(() => {
+    return getVaultSuggestions()
+      .then(setVaultSuggestions)
+      .catch(() => {
+        // Suggestions are optional, so the vault path can still be entered manually.
+      })
+      .finally(() => setDetectingVaults(false));
+  }, []);
 
   // Detect vaults on mount so chips are ready immediately.
   useEffect(() => {
-    detectVaults();
-  }, []);
+    void loadVaultSuggestions();
+  }, [loadVaultSuggestions]);
+
+  function detectVaults() {
+    setDetectingVaults(true);
+    void loadVaultSuggestions();
+  }
 
   function toggleStrategy(name: string) {
     // mirror is always on; other strategies are toggleable.

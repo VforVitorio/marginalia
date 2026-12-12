@@ -35,7 +35,7 @@ Persistence is files only: `data/jobs/{uuid4hex}/job.json` + `page_N.png`
 *inside* the SSE request (`backend/marginalia/api/jobs.py:62-69`). That last fact is the single
 biggest architectural constraint on the future-features list (§5).
 
-**Boundary verdict (CLAUDE.md §7 hard rules):**
+**Boundary verdict (AGENTS.md section 7 hard rules):**
 
 - *OCR engines know nothing about FastAPI/jobs/vault* — **holds.** `openai_compat.py` imports only
   httpx + prompts; `agent_sdk.py` only the SDK + prompts; neither references jobs, SSE, or paths.
@@ -201,7 +201,7 @@ def scan(root: Path = Depends(_scan_root_dep)) -> ScanOut:
 ```
 
 plus `ScanOut`/`ScannedPdfOut` in `api/schemas.py` and an API test. Also worth a `Lección
-aprendida` in CLAUDE.md §11: an E2E test (ROADMAP #9, still open) would have caught a
+aprendida` in AGENTS.md section 11: an E2E test (ROADMAP #9, still open) would have caught a
 frontend-calls-missing-endpoint gap that 59 unit tests cannot.
 
 ### P1 — correctness of the core flow
@@ -347,7 +347,7 @@ bounding a totally silent stall. Same treatment for `pull_model` (covered in BE-
 page-level ceiling is the orchestrator — engine-agnostic, keeps the boundary intact:
 
 ```python
-async with asyncio.timeout(PAGE_TIMEOUT_S):   # e.g. 600
+async with asyncio.timeout(PAGE_TIMEOUT_S):  # e.g. 600
     async for chunk in engine.transcribe_page(image, prompt):
         ...
 ```
@@ -485,7 +485,7 @@ at OCR time. The full fix remains ROADMAP #11's "cheap cached billed probe".
 **P3 · S · `backend/marginalia/api/providers.py:84-116`, `api/jobs.py:100-144`**
 
 `_provider_status` is a 33-line provider-state machine; `_notebook_from_request`/`_note_source`
-shape domain objects. CLAUDE.md §7 says logic goes to `service.py` files. These are module-level,
+shape domain objects. AGENTS.md section 7 says logic goes to `service.py` files. These are module-level,
 tested-through-the-API helpers — not inline route bodies — so this is the mildest possible
 violation. If touched for BE-07/BE-16 anyway, move `_provider_status` next to its data source
 (`models_admin.py` or a small `providers_service.py`); `_note_source` pairs naturally with

@@ -24,11 +24,11 @@ from marginalia.api.schemas import (
 )
 from marginalia.api.sse import sse_stream
 from marginalia.config import load_settings
-from marginalia.export.service import export_notes
+from marginalia.export.service import ExportCollisionError, export_notes
 from marginalia.ingest.pdf import Notebook, load_notebook, render_pdf
 from marginalia.ingest.scan import scan_pdfs
-from marginalia.jobs.runner import tail_job
-from marginalia.jobs.store import JobRecord, JobStore
+from marginalia.jobs.runner import stop_runner, tail_job
+from marginalia.jobs.store import JobRecord, JobStore, PageEditConflictError
 from marginalia.ocr.engine import OCREngine
 from marginalia.structure.mapper import NoteSource
 
@@ -81,15 +81,26 @@ async def stream_job(
     store: JobStore = Depends(get_store),
     engine: OCREngine = Depends(get_active_engine),
 ) -> StreamingResponse:
-    """Tail a job's OCR: replay whatever's already done, then observe the live run (AR-01).
-
-    This route no longer *triggers* OCR — ``tail_job`` starts (or reuses) the job's background
-    runner and only observes it. A second tab opening the same stream attaches to that same
-    runner instead of starting a competing OCR pass, and closing this connection only detaches
-    the observer: the runner keeps transcribing to disk regardless of who's watching.
-    """
+    """Send current page state and subscribe to the shared OCR runner."""
     _load_or_404(store, job_id)  # 404 for a missing/invalid job id before opening the stream
     return StreamingResponse(sse_stream(tail_job(store, engine, job_id)), media_type="text/event-stream")
+
+
+@router.post("/jobs/{job_id}/stop")
+async def stop_job(job_id: str, store: JobStore = Depends(get_store)) -> JobOut:
+    """Stop the background OCR run and return the saved progress once it has stopped."""
+    _load_or_404(store, job_id)
+    record = await stop_runner(store, job_id)
+    return _job_out(record)
+
+
+@router.post("/jobs/{job_id}/resume")
+async def resume_job(job_id: str, store: JobStore = Depends(get_store)) -> JobOut:
+    """Allow the stream to start OCR again for a stopped or failed job."""
+    record = _load_or_404(store, job_id)
+    if record.status in ("stopped", "error"):
+        record = store.set_status(job_id, "pending")
+    return _job_out(record)
 
 
 @router.put("/jobs/{job_id}/pages/{index}")
@@ -101,7 +112,11 @@ def edit_page(
 ) -> JobPageOut:
     _load_or_404(store, job_id)
     try:
-        record = store.save_page_markdown(job_id, index, body.markdown)
+        record = store.save_page_markdown(
+            job_id, index, body.markdown, expected_done=body.expected_done, expected_text=body.expected_text
+        )
+    except PageEditConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
     except ValueError:
         raise HTTPException(status_code=404, detail="Page not found.") from None
     page = next(entry for entry in record.pages if entry.index == index)
@@ -111,9 +126,15 @@ def edit_page(
 @router.post("/jobs/{job_id}/export")
 def export_job(job_id: str, body: ExportBody, store: JobStore = Depends(get_store)) -> ExportOut:
     record = _load_or_404(store, job_id)
+    if record.status not in ("stopped", "done"):
+        raise HTTPException(status_code=409, detail="Complete or stop OCR before exporting.")
+    if record.status == "stopped" and not any(page.done or page.markdown.strip() for page in record.pages):
+        raise HTTPException(status_code=409, detail="There is no saved transcription to export.")
     source = _note_source(record, body.target_dir)
     try:
         written = export_notes([source], body.strategies, Path(body.vault_path))
+    except ExportCollisionError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
     except ValueError:
         raise HTTPException(status_code=400, detail="Export path escapes the vault.") from None
     return ExportOut(written=[str(path) for path in written])

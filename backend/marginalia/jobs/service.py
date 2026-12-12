@@ -15,6 +15,7 @@ import httpx
 
 from marginalia.jobs.store import JobStore
 from marginalia.ocr.engine import OCREngine
+from marginalia.ocr.openai_compat import OCRStreamError
 from marginalia.ocr.prompts import HANDWRITING_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,8 @@ def _error_message(exc: Exception) -> str:
     """
     if isinstance(exc, httpx.ConnectError):
         return "Can't reach the OCR provider — is it running and reachable?"
+    if isinstance(exc, (OCRStreamError, httpx.RemoteProtocolError)):
+        return "The OCR provider didn't finish the page. Check the provider, then choose Retry OCR."
     if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
         # TimeoutError also covers PAGE_TIMEOUT_S expiring (asyncio.timeout, BE-10), not just httpx's
         # own timeout classes — both mean "the provider didn't produce the page in time".
@@ -62,7 +65,7 @@ async def run_ocr(
 ) -> AsyncGenerator[dict, None]:
     """Transcribe every page of a job, persisting each page as it completes and yielding events.
 
-    Event shapes (see CLAUDE.md §6): ``page_started`` / ``page_delta`` / ``page_done`` / ``job_done`` /
+    Event shapes (see AGENTS.md section 7): ``page_started`` / ``page_delta`` / ``page_done`` / ``job_done`` /
     ``error``. Each page is saved on completion, so a dropped stream can resume from disk.
 
     Before touching any page, a lightweight preflight (BE-15) calls ``engine.models()`` — off the
@@ -95,8 +98,9 @@ async def run_ocr(
                 async for chunk in engine.transcribe_page(image, prompt):
                     chunks.append(chunk)
                     yield {"type": "page_delta", "index": page.index, "text": chunk}
-            store.save_page_markdown(job_id, page.index, "".join(chunks), done=True)
-            yield {"type": "page_done", "index": page.index}
+            markdown = "".join(chunks)
+            store.save_page_markdown(job_id, page.index, markdown, done=True)
+            yield {"type": "page_done", "index": page.index, "markdown": markdown}
         store.set_status(job_id, "done")
         yield {"type": "job_done"}
     except Exception as exc:  # OCR calls external engines; surface a failure instead of crashing the stream

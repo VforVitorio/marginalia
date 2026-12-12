@@ -78,23 +78,20 @@ export function ProviderPicker({
     }
   }
 
-  // Refetch status every time the popover opens — otherwise a stale "unreachable"
-  // dot never recovers once the runtime comes up after the app already loaded.
-  // Deliberately depends on [open] only: onRefresh's identity changes on every
-  // App re-render (it's not memoised there), and including it here would refire
-  // this effect — and re-fetch — on every unrelated App state change.
-  useEffect(() => {
-    if (!open) return;
+  function handleToggle() {
+    setOpen(!open);
+    if (open) return;
+
+    // The provider may have come online since the popover was last opened.
     void handleRefresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }
 
   return (
     <div className="relative">
       <button
         ref={toggleRef}
         className="btn-secondary flex items-center gap-2 text-sm"
-        onClick={() => setOpen((o) => !o)}
+        onClick={handleToggle}
         aria-expanded={open}
         aria-haspopup="true"
         aria-controls="provider-panel"

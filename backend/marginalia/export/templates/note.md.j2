@@ -3,6 +3,8 @@ source: {{ source }}
 pages: {{ pages | length }}
 ---
 
+{{ marker }}
+
 {% for page in pages %}
 ## Page {{ loop.index }}
 

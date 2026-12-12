@@ -8,7 +8,7 @@
  * Theme is managed by ThemeToggle (persisted to localStorage).
  */
 
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import gsap from "gsap";
 
 import {
@@ -18,6 +18,7 @@ import {
   type ProviderStatus,
   type Settings,
 } from "./api/client";
+import { loadActiveJob, saveActiveJob } from "./lib/activeJob";
 import { prefersReducedMotion } from "./lib/motion";
 
 import { StepIndicator } from "./components/StepIndicator";
@@ -26,8 +27,9 @@ import { ThemeToggle } from "./components/ThemeToggle";
 import { OnboardingModal } from "./components/OnboardingModal";
 
 import { Import } from "./steps/Import";
-import { Review } from "./steps/Review";
-import { Export } from "./steps/Export";
+
+const Review = lazy(() => import("./steps/Review").then(({ Review }) => ({ default: Review })));
+const Export = lazy(() => import("./steps/Export").then(({ Export }) => ({ default: Export })));
 
 // ── Flow state machine ────────────────────────────────────────────────────────
 
@@ -41,17 +43,28 @@ const STEP_INDEX: Record<Step, number> = {
 
 const STEP_BY_INDEX: Step[] = ["import", "review", "export"];
 
-interface ActiveJob {
-  jobId: string;
-  name: string;
-  pageCount: number;
-}
-
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export default function App() {
-  const [step, setStep] = useState<Step>("import");
-  const [activeJob, setActiveJob] = useState<ActiveJob | null>(null);
+  const [activeJob, setActiveJob] = useState(() => loadActiveJob(localStorage));
+  const [step, setStep] = useState<Step>(() => (activeJob ? "review" : "import"));
+  const [reviewExportReady, setReviewExportReady] = useState(false);
+  const reviewExportReadyRef = useRef(false);
+  const [reviewHasPendingWork, setReviewHasPendingWork] = useState(false);
+  const reviewHasPendingWorkRef = useRef(false);
+
+  const handleExportReadyChange = useCallback((ready: boolean) => {
+    reviewExportReadyRef.current = ready;
+    setReviewExportReady(ready);
+  }, []);
+  const handlePendingWorkChange = useCallback((pending: boolean) => {
+    reviewHasPendingWorkRef.current = pending;
+    setReviewHasPendingWork(pending);
+  }, []);
+
+  const reviewNavigationBlocked = step === "review" && reviewHasPendingWork;
+  const exportStepAvailable = step === "export" || reviewExportReady;
+  const maxStep = activeJob ? (exportStepAvailable ? STEP_INDEX.export : STEP_INDEX.review) : STEP_INDEX.import;
 
   const [status, setStatus] = useState<ProviderStatus[] | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -81,9 +94,28 @@ export default function App() {
     });
   }, []);
 
+  useEffect(() => {
+    if (!reviewHasPendingWork) return;
+    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warnBeforeUnload);
+    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
+  }, [reviewHasPendingWork]);
+
   // ── GSAP step transition ─────────────────────────────────────────────────
 
+  function canLeaveReview() {
+    return step !== "review" || !reviewHasPendingWorkRef.current;
+  }
+
   function transitionToStep(nextStep: Step) {
+    function transitionAllowed() {
+      return canLeaveReview() && (nextStep !== "export" || reviewExportReadyRef.current);
+    }
+
+    if (!transitionAllowed()) return;
     const el = stepContainerRef.current;
 
     // No container or reduced motion → swap instantly. Still move focus into the
@@ -101,7 +133,8 @@ export default function App() {
       duration: 0.2,
       ease: "power2.in",
       onComplete: () => {
-        setStep(nextStep);
+        // A save or a lifecycle request can start while Review is fading out.
+        if (transitionAllowed()) setStep(nextStep);
         // Move focus into the new step (keyboard / SR users follow the change).
         el.focus({ preventScroll: true });
         // Enter next step.
@@ -117,11 +150,15 @@ export default function App() {
   // ── Event handlers ───────────────────────────────────────────────────────
 
   function handleJobCreated(jobId: string, name: string, pageCount: number) {
-    setActiveJob({ jobId, name, pageCount });
+    handleExportReadyChange(false);
+    const job = { jobId, name, pageCount };
+    saveActiveJob(localStorage, job);
+    setActiveJob(job);
     transitionToStep("review");
   }
 
   function handleGoExport() {
+    if (!activeJob || step !== "review" || !reviewExportReadyRef.current) return;
     transitionToStep("export");
   }
 
@@ -130,17 +167,24 @@ export default function App() {
   }
 
   function handleDone() {
+    if (!canLeaveReview()) return;
+    handleExportReadyChange(false);
+    saveActiveJob(localStorage, null);
     setActiveJob(null);
     transitionToStep("import");
   }
 
-  // Navigate via the step indicator. A job unlocks all three steps; without one
-  // only Import is reachable. Never jump forward past current progress.
+  function handleForget() {
+    handlePendingWorkChange(false);
+    handleDone();
+  }
+
   function handleStepClick(index: number) {
-    const maxStep = activeJob ? 2 : 0;
     if (index > maxStep) return;
     const target = STEP_BY_INDEX[index];
-    if (target && target !== step) transitionToStep(target);
+    if (!target || target === step) return;
+    if (target === "export") handleGoExport();
+    else transitionToStep(target);
   }
 
   function handleBackToImport() {
@@ -202,6 +246,9 @@ export default function App() {
             {/* Wordmark */}
             <a
               href="/"
+              onClick={(event) => {
+                if (!canLeaveReview()) event.preventDefault();
+              }}
               className="order-1 font-serif italic text-xl text-primary tracking-tight select-none flex-shrink-0"
               aria-label="marginalia home"
             >
@@ -212,8 +259,8 @@ export default function App() {
             <div className="order-3 sm:order-2 w-full sm:w-auto sm:flex-1 flex justify-center">
               <StepIndicator
                 current={STEP_INDEX[step]}
-                maxStep={activeJob ? 2 : 0}
-                onStepClick={handleStepClick}
+                maxStep={maxStep}
+                onStepClick={reviewNavigationBlocked ? undefined : handleStepClick}
               />
             </div>
 
@@ -263,26 +310,37 @@ export default function App() {
               <Import onJobCreated={handleJobCreated} />
             )}
 
-            {step === "review" && activeJob && (
-              <Review
-                jobId={activeJob.jobId}
-                jobName={activeJob.name}
-                pageCount={activeJob.pageCount}
-                onExport={handleGoExport}
-                onBack={handleBackToImport}
-              />
-            )}
+            <Suspense
+              fallback={
+                <p role="status" className="text-sm text-secondary">
+                  Loading {step === "review" ? "Review" : "Export"}…
+                </p>
+              }
+            >
+              {step === "review" && activeJob && (
+                <Review
+                  jobId={activeJob.jobId}
+                  jobName={activeJob.name}
+                  pageCount={activeJob.pageCount}
+                  onExport={handleGoExport}
+                  onExportReadyChange={handleExportReadyChange}
+                  onPendingWorkChange={handlePendingWorkChange}
+                  onBack={handleBackToImport}
+                  onForget={handleForget}
+                />
+              )}
 
-            {step === "export" && activeJob && (
-              <Export
-                jobId={activeJob.jobId}
-                jobName={activeJob.name}
-                settings={settings}
-                onBack={handleBackToReview}
-                onDone={handleDone}
-                onSettingsChange={setSettings}
-              />
-            )}
+              {step === "export" && activeJob && (
+                <Export
+                  jobId={activeJob.jobId}
+                  jobName={activeJob.name}
+                  settings={settings}
+                  onBack={handleBackToReview}
+                  onDone={handleDone}
+                  onSettingsChange={setSettings}
+                />
+              )}
+            </Suspense>
           </div>
         </main>
 

@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 
 import httpx
 import pytest
 
 from marginalia.api.sse import sse_stream
 from marginalia.ingest.pdf import Notebook, Page
-from marginalia.jobs.runner import get_runner, tail_job
+from marginalia.jobs.runner import get_runner, stop_runner, tail_job
 from marginalia.jobs.service import run_ocr
 from marginalia.jobs.store import JobStore
 from marginalia.ocr.engine import EngineInfo
@@ -118,6 +119,31 @@ class _CountingDelayedEngine(_CountingEngine):
         for chunk in ("Hel", "lo"):
             await asyncio.sleep(0.01)
             yield chunk
+
+
+class _PausedSecondPageEngine(_CountingEngine):
+    """Wait after generating the second page's prefix and during stream cleanup."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.prefix_sent = asyncio.Event()
+        self.resume_page = asyncio.Event()
+        self.cleaning_up = asyncio.Event()
+        self.finish_cleanup = asyncio.Event()
+
+    async def transcribe_page(self, image_png: bytes, prompt: str) -> AsyncIterator[str]:
+        self.call_count += 1
+        if self.call_count != 2:
+            yield "Hello"
+            return
+        try:
+            yield "partial"
+            self.prefix_sent.set()
+            await self.resume_page.wait()
+            yield " suffix"
+        finally:
+            self.cleaning_up.set()
+            await self.finish_cleanup.wait()
 
 
 def _notebook() -> Notebook:
@@ -294,16 +320,25 @@ async def test_run_ocr_page_timeout_does_not_trip_on_a_merely_slow_page(tmp_path
 
 async def test_sse_stream_emits_heartbeats_during_a_quiet_gap_without_losing_events() -> None:
     """BE-08: a slow producer gets ``: keep-alive`` comments interleaved, but no event is dropped."""
+    heartbeat = ": keep-alive\n\n"
+    first_data = 'data: {"type": "a"}\n\n'
+    last_data = 'data: {"type": "b"}\n\n'
+    gap_heartbeat_received = asyncio.Event()
 
     async def _slow_events() -> AsyncIterator[dict]:
         yield {"type": "a"}
-        await asyncio.sleep(0.05)
+        await gap_heartbeat_received.wait()
         yield {"type": "b"}
 
-    frames = [frame async for frame in sse_stream(_slow_events(), heartbeat_interval=0.01)]
-    assert frames[0] == 'data: {"type": "a"}\n\n'
-    assert frames[-1] == 'data: {"type": "b"}\n\n'
-    assert frames.count(": keep-alive\n\n") >= 1
+    frames: list[str] = []
+    async with asyncio.timeout(2):
+        async for frame in sse_stream(_slow_events(), heartbeat_interval=0.01):
+            frames.append(frame)
+            if frame == heartbeat and first_data in frames:
+                gap_heartbeat_received.set()
+
+    assert [frame for frame in frames if frame.startswith("data:")] == [first_data, last_data]
+    assert heartbeat in frames[frames.index(first_data) + 1 : frames.index(last_data)]
 
 
 async def test_sse_stream_survives_run_ocr_end_to_end_with_heartbeats(tmp_path) -> None:
@@ -324,8 +359,8 @@ async def test_runner_keeps_ocring_after_its_only_subscriber_disconnects(tmp_pat
     engine = _CountingDelayedEngine()
 
     generator = tail_job(store, engine, record.job_id)
-    first_event = await generator.__anext__()
-    assert first_event == {"type": "page_started", "index": 1}
+    assert (await anext(generator))["type"] == "job_snapshot"
+    assert await anext(generator) == {"type": "page_started", "index": 1}
 
     await generator.aclose()  # simulates Starlette closing the generator on client disconnect
 
@@ -352,7 +387,7 @@ async def test_second_concurrent_stream_tails_without_a_second_ocr_run(tmp_path)
 
     stream_a = tail_job(store, engine, record.job_id)
     first_event = await stream_a.__anext__()  # tab A opens the stream, starting the one runner
-    assert first_event["type"] == "page_started"
+    assert first_event["type"] == "job_snapshot"
 
     stream_b = tail_job(store, engine, record.job_id)  # tab B opens the SAME job mid-run
 
@@ -378,15 +413,92 @@ async def test_tail_job_resumes_via_the_runner_without_re_ocring_done_pages(tmp_
     events = [event async for event in tail_job(store, engine, record.job_id)]
 
     assert engine.call_count == 1  # only page 2 (undone) was sent to the engine
-    # page 1 is replayed from disk, verbatim, before anything live arrives
-    assert events[0] == {"type": "page_started", "index": 1}
-    assert events[1] == {"type": "page_delta", "index": 1, "text": "already transcribed"}
-    assert events[2] == {"type": "page_done", "index": 1}
+    assert events[0] == {
+        "type": "job_snapshot",
+        "pages": [
+            {"index": 1, "markdown": "already transcribed", "done": True, "streaming": False},
+            {"index": 2, "markdown": "", "done": False, "streaming": False},
+        ],
+    }
+    assert all(event.get("index") != 1 for event in events[1:])
     assert events[-1]["type"] == "job_done"
     final = store.load(record.job_id)
     assert final.pages[0].markdown == "already transcribed"  # untouched by the replay
     assert final.pages[1].markdown == "Hello"
     assert final.status == "done"
+
+
+async def test_reconnect_receives_the_active_prefix_then_only_future_deltas(tmp_path) -> None:
+    store = JobStore(root=tmp_path)
+    record = store.create(_two_page_notebook())
+    engine = _PausedSecondPageEngine()
+    engine.finish_cleanup.set()
+
+    try:
+        async with aclosing(tail_job(store, engine, record.job_id)) as original:
+            assert (await anext(original))["type"] == "job_snapshot"
+            await asyncio.wait_for(engine.prefix_sent.wait(), timeout=2)
+        async with aclosing(tail_job(store, engine, record.job_id)) as reconnect:
+            assert await anext(reconnect) == {
+                "type": "job_snapshot",
+                "pages": [
+                    {"index": 1, "markdown": "Hello", "done": True, "streaming": False},
+                    {"index": 2, "markdown": "partial", "done": False, "streaming": True},
+                ],
+            }
+            engine.resume_page.set()
+            assert [event async for event in reconnect] == [
+                {"type": "page_delta", "index": 2, "text": " suffix"},
+                {"type": "page_done", "index": 2, "markdown": "partial suffix"},
+                {"type": "job_done"},
+            ]
+    finally:
+        engine.resume_page.set()
+    assert engine.call_count == 2
+    assert store.load(record.job_id).pages[1].markdown == "partial suffix"
+
+
+async def test_stop_waits_for_runner_and_persists_prefix_before_resuming(tmp_path) -> None:
+    store = JobStore(root=tmp_path)
+    record = store.create(_two_page_notebook())
+    engine = _PausedSecondPageEngine()
+
+    async with aclosing(tail_job(store, engine, record.job_id)) as stream:
+        assert (await anext(stream))["type"] == "job_snapshot"
+        await asyncio.wait_for(engine.prefix_sent.wait(), timeout=2)
+        stop = asyncio.create_task(stop_runner(store, record.job_id))
+        try:
+            await asyncio.wait_for(engine.cleaning_up.wait(), timeout=2)
+            assert not stop.done()
+            assert store.load(record.job_id).status == "running"
+            await asyncio.to_thread(
+                store.save_page_markdown, record.job_id, 1, "edited", expected_done=True, expected_text="Hello"
+            )
+        finally:
+            engine.finish_cleanup.set()
+            stopped = await asyncio.wait_for(stop, timeout=2)
+
+        assert get_runner(record.job_id) is None
+        assert stopped.status == "stopped"
+        assert [(page.markdown, page.done) for page in stopped.pages] == [("edited", True), ("partial", False)]
+        events = [event async for event in stream]
+        assert events[-1] == {
+            "type": "job_stopped",
+            "pages": [
+                {"index": 1, "markdown": "edited", "done": True, "streaming": False},
+                {"index": 2, "markdown": "partial", "done": False, "streaming": False},
+            ],
+        }
+
+    store.set_status(record.job_id, "pending")
+    resumed = [event async for event in tail_job(store, engine, record.job_id)]
+    assert resumed[1] == {"type": "page_started", "index": 2}
+    assert resumed[-1] == {"type": "job_done"}
+    assert engine.call_count == 3
+    assert [(page.markdown, page.done) for page in store.load(record.job_id).pages] == [
+        ("edited", True),
+        ("Hello", True),
+    ]
 
 
 def test_openai_compat_engine_splits_connect_from_read_timeout() -> None:

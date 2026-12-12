@@ -1,7 +1,7 @@
 # marginalia — Architecture
 
 Architecture decisions, data flow, and module boundaries. For each decision: what is chosen, what is
-rejected, and why. Working conventions live in [CLAUDE.md](../CLAUDE.md); the MVP scope and what's parked,
+rejected, and why. Working conventions live in [AGENTS.md](../AGENTS.md); the MVP scope and what's parked,
 in [BACKLOG.md](../BACKLOG.md).
 
 ## 0. Summary
@@ -46,8 +46,9 @@ A `Protocol` with a single work method that **streams** a page's text:
 
 ```python
 class OCREngine(Protocol):
-    info: EngineInfo                       # id, display_name, kind=local|cloud, current_model
-    def models(self) -> list[str]: ...     # models available on this backend
+    info: EngineInfo  # id, display_name, kind=local|cloud, current_model
+
+    def models(self) -> list[str]: ...  # models available on this backend
     async def transcribe_page(self, image_png: bytes, prompt: str) -> AsyncIterator[str]: ...
 ```
 
@@ -75,10 +76,16 @@ subscription).
 A pure function `(notebooks, strategies, vault_root) -> list[ExportedNote]`. Strategies are **combinable**;
 in the MVP `mirror` (always) + `wikilinks` (toggle):
 
-- **`mirror`**: dest = `vault / <source relative path> / <notebook>.md`. One notebook = one note; pages are
-  `## Page N` sections.
-- **`wikilinks`**: also generates/updates a per-folder index note (`<folder>.md`) with one `[[notebook]]`
-  per notebook in it. This materializes the structure as links, which is Obsidian's value.
+- **`mirror`**: writes one transcript per notebook at `vault / <source relative path> / <notebook>.md`.
+  The exporter checks the source header and a SHA-256 fingerprint before replacing a transcript.
+  An edited transcript or a legacy export without a fingerprint causes a conflict and stays in place.
+- **`wikilinks`**: creates an index in each non-root folder with links to its child indexes and notebooks.
+  The exporter prefers `<folder>.md` and uses `<folder> (index).md` when the preferred path is occupied.
+  Later exports reuse the marked index and add links to its managed block. A transcript marker keeps
+  the note out of index selection even if its frontmatter changes. Markers in fenced code and HTML
+  `<pre>` blocks are ignored. Symbolic links at either filename count as occupied.
+  Export reports a conflict before writing if a transcript destination is blocked or neither index
+  path can be used.
 
 **Where the hierarchy comes from:** the **source folder tree** (the synced folder), not from inside a PDF —
 a Scribe export is a flat PDF per notebook. For a loose drag & drop there is no folder context → the user
