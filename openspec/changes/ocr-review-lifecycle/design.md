@@ -16,7 +16,9 @@ The browser stores the active job's ID, name, and page count. A reload opens Rev
 
 The job persists the `stopped` status. Reloading Review restores the saved text and the Resume action. A stream requested while stopped returns the saved snapshot and closes. `POST /api/jobs/{job_id}/resume` changes the job to `pending`, which allows a new stream to start the runner. The runner skips completed pages. When it starts the unfinished page, the new transcription replaces the old prefix.
 
-Review keeps unfinished pages read-only while OCR runs or the connection is lost. This prevents a queued edit from racing OCR when the runner starts that page. Completed pages remain editable. After Stop, the user can edit and save the persisted prefix. A provider error unlocks the editor and retains the visible text for review or retry. Issue #203 supplies the shared lock and atomic-write safeguards for concurrent OCR and edit writes to the job record.
+Review keeps unfinished pages read-only while OCR runs or the connection is lost. Completed pages remain editable. After Stop, the user can edit and save the persisted prefix. A provider error unlocks the editor and retains the visible text for review or retry. The error status survives reload and a new stream can only restart OCR after the explicit Resume API request.
+
+The page edit API checks the job status and page completion under the same store lock as the write. It rejects edits to incomplete pages while the job is pending or running, including writes from a tab that still shows a stopped job. Internal OCR progress writes still use the same lock without the manual edit restriction. Issue #203 supplies the shared lock and atomic-write safeguards.
 
 ## Export
 

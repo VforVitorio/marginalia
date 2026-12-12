@@ -157,9 +157,12 @@ async def tail_job(store: JobStore, engine: OCREngine, job_id: str) -> AsyncGene
     if record.status == "stopped":
         yield {"type": "job_stopped", "pages": _snapshot(record)}
         return
-    if record.status == "done":
+    if record.status in ("done", "error"):
         yield {"type": "job_snapshot", "pages": _snapshot(record)}
-        yield {"type": "job_done"}
+        if record.status == "done":
+            yield {"type": "job_done"}
+        else:
+            yield {"type": "error", "message": "OCR failed. Choose Retry OCR to try again."}
         return
 
     state = start_runner(store, engine, job_id)

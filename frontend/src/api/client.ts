@@ -310,7 +310,7 @@ export async function stopJob(jobId: string): Promise<JobState> {
   return apiFetch<JobState>(`/jobs/${jobId}/stop`, { method: "POST" });
 }
 
-/** Allow the stream to restart a stopped OCR job. */
+/** Allow the stream to restart a stopped or failed OCR job. */
 export async function resumeJob(jobId: string): Promise<JobState> {
   return apiFetch<JobState>(`/jobs/${jobId}/resume`, { method: "POST" });
 }

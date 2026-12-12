@@ -73,6 +73,18 @@ Review SHALL keep completed pages editable. It SHALL keep unfinished pages read-
 - **WHEN** the provider fails during a page
 - **THEN** Review unlocks the editor and retains the visible OCR text so the user can review it and retry
 
+#### Scenario: Reload after saving an edit to a failed job
+
+- **WHEN** a user reloads Review after saving a correction to an incomplete page in a failed job
+- **THEN** Review restores the correction and offers Retry OCR
+- **AND** OCR remains idle until the user chooses Retry OCR
+
+#### Scenario: Edit from a stale Review tab
+
+- **WHEN** one tab resumes a stopped job and another tab tries to edit a page that is still incomplete
+- **THEN** the API returns HTTP 409 while OCR is pending or running
+- **AND** the stale edit leaves the saved transcription intact
+
 ### Requirement: Export persisted transcription
 
 Review SHALL allow export only after OCR completes or Stop is confirmed, and only after all edits have been saved successfully. It SHALL label the action as partial when a stopped job contains a completed page or saved partial text. The Export button and the step indicator SHALL enforce the same readiness rule. The export API SHALL accept completed jobs and stopped jobs with saved transcription.

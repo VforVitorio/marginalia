@@ -28,7 +28,7 @@ from marginalia.export.service import ExportCollisionError, export_notes
 from marginalia.ingest.pdf import Notebook, load_notebook, render_pdf
 from marginalia.ingest.scan import scan_pdfs
 from marginalia.jobs.runner import stop_runner, tail_job
-from marginalia.jobs.store import JobRecord, JobStore
+from marginalia.jobs.store import JobRecord, JobStore, PageEditConflictError
 from marginalia.ocr.engine import OCREngine
 from marginalia.structure.mapper import NoteSource
 
@@ -96,9 +96,9 @@ async def stop_job(job_id: str, store: JobStore = Depends(get_store)) -> JobOut:
 
 @router.post("/jobs/{job_id}/resume")
 async def resume_job(job_id: str, store: JobStore = Depends(get_store)) -> JobOut:
-    """Allow the stream to start OCR again for a stopped job."""
+    """Allow the stream to start OCR again for a stopped or failed job."""
     record = _load_or_404(store, job_id)
-    if record.status == "stopped":
+    if record.status in ("stopped", "error"):
         record = store.set_status(job_id, "pending")
     return _job_out(record)
 
@@ -112,7 +112,9 @@ def edit_page(
 ) -> JobPageOut:
     _load_or_404(store, job_id)
     try:
-        record = store.save_page_markdown(job_id, index, body.markdown)
+        record = store.save_page_markdown(job_id, index, body.markdown, manual_edit=True)
+    except PageEditConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
     except ValueError:
         raise HTTPException(status_code=404, detail="Page not found.") from None
     page = next(entry for entry in record.pages if entry.index == index)

@@ -123,11 +123,11 @@ def test_separate_scanned_job_exports_preserve_both_transcripts_and_the_index(tm
         created = client.post("/api/jobs", data={"rel_path": f"Algebra/{name}.pdf"})
         assert created.status_code == 200
         job_id = created.json()["job_id"]
-        edited = client.put(f"/api/jobs/{job_id}/pages/1", json={"markdown": f"Transcript of {name}"})
-        assert edited.status_code == 200
         stopped = client.post(f"/api/jobs/{job_id}/stop")
         assert stopped.status_code == 200
         assert stopped.json()["status"] == "stopped"
+        edited = client.put(f"/api/jobs/{job_id}/pages/1", json={"markdown": f"Transcript of {name}"})
+        assert edited.status_code == 200
         exported = client.post(
             f"/api/jobs/{job_id}/export",
             json={"vault_path": str(vault), "strategies": ["wikilinks"]},
@@ -154,10 +154,10 @@ def test_export_returns_conflict_for_existing_vault_note(tmp_path, monkeypatch) 
     created = client.post("/api/jobs", files={"file": ("lecture.pdf", _one_page_pdf(), "application/pdf")})
     assert created.status_code == 200
     job_id = created.json()["job_id"]
-    edited = client.put(f"/api/jobs/{job_id}/pages/1", json={"markdown": "Transcript to preserve"})
-    assert edited.status_code == 200
     stopped = client.post(f"/api/jobs/{job_id}/stop")
     assert stopped.status_code == 200
+    edited = client.put(f"/api/jobs/{job_id}/pages/1", json={"markdown": "Transcript to preserve"})
+    assert edited.status_code == 200
 
     response = client.post(
         f"/api/jobs/{job_id}/export",
@@ -379,7 +379,10 @@ async def test_running_export_is_rejected_and_confirmed_stop_exports_saved_prefi
     engine = PausedEngine()
     monkeypatch.setitem(app.dependency_overrides, get_active_engine, lambda: engine)
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with (
+        httpx.AsyncClient(transport=transport, base_url="http://test") as client,
+        httpx.AsyncClient(transport=transport, base_url="http://test") as stale_tab,
+    ):
         created = await client.post("/api/jobs", files={"file": ("n.pdf", _one_page_pdf(), "application/pdf")})
         job_url = f"/api/jobs/{created.json()['job_id']}"
         vault = tmp_path / "vault"
@@ -416,9 +419,62 @@ async def test_running_export_is_rejected_and_confirmed_stop_exports_saved_prefi
         assert "\n\nsaved partial prefix\n" in markdown
         assert "final suffix" not in markdown
 
+        stale_state = (await stale_tab.get(job_url)).json()
+        assert stale_state["status"] == "stopped"
+        assert stale_state["pages"][0]["done"] is False
+        edit = {"markdown": "stale tab edit"}
         resumed = await client.post(f"{job_url}/resume")
         assert resumed.json()["status"] == "pending"
-        resumed_stream = await client.get(f"{job_url}/stream")
+        assert (await stale_tab.put(f"{job_url}/pages/1", json=edit)).status_code == 409
+
+        engine.waiting.clear()
+        engine.finish_page.clear()
+        resumed_task = asyncio.create_task(client.get(f"{job_url}/stream"))
+        try:
+            await asyncio.wait_for(engine.waiting.wait(), timeout=3)
+            assert (await client.get(job_url)).json()["status"] == "running"
+            assert (await stale_tab.put(f"{job_url}/pages/1", json=edit)).status_code == 409
+            assert (await client.get(job_url)).json()["pages"][0]["markdown"] == "saved partial prefix"
+        finally:
+            engine.finish_page.set()
+            resumed_stream = await asyncio.wait_for(resumed_task, timeout=3)
+
         assert '"type": "job_done"' in resumed_stream.text
         assert engine.calls == 2
         assert (await client.get(job_url)).json()["pages"][0]["markdown"] == "saved partial prefix and final suffix"
+
+
+async def test_failed_job_keeps_saved_correction_until_explicit_retry(tmp_path, monkeypatch) -> None:
+    class FailOnceEngine(_FakeEngine):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def transcribe_page(self, image_png: bytes, prompt: str) -> AsyncIterator[str]:
+            self.calls += 1
+            if self.calls == 1:
+                yield "partial before failure"
+                raise ValueError("provider failed")
+            yield "new transcript"
+
+    monkeypatch.chdir(tmp_path)
+    engine = FailOnceEngine()
+    monkeypatch.setitem(app.dependency_overrides, get_active_engine, lambda: engine)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        created = await client.post("/api/jobs", files={"file": ("error.pdf", _one_page_pdf(), "application/pdf")})
+        job_url = f"/api/jobs/{created.json()['job_id']}"
+        failed = await client.get(f"{job_url}/stream")
+        assert '"type": "error"' in failed.text
+        assert engine.calls == 1
+
+        correction = "saved correction after failure"
+        assert (await client.put(f"{job_url}/pages/1", json={"markdown": correction})).status_code == 200
+        observer = await client.get(f"{job_url}/stream")
+        assert correction in observer.text
+        assert '"type": "page_started"' not in observer.text
+        assert engine.calls == 1
+        assert (await client.get(job_url)).json()["status"] == "error"
+
+        assert (await client.post(f"{job_url}/resume")).json()["status"] == "pending"
+        retried = await client.get(f"{job_url}/stream")
+        assert '"type": "job_done"' in retried.text
+        assert engine.calls == 2

@@ -7,6 +7,8 @@
 - [x] 1.3 Keep the job stopped across reloads and resume from the first incomplete page after an explicit request.
 - [x] 1.4 Keep queued pages read-only while OCR runs or is disconnected, and unlock incomplete pages after Stop or provider error.
 - [x] 1.5 Restore the current job after a browser reload and offer recovery if the API cannot load it.
+- [x] 1.6 Preserve failed jobs and their saved corrections across reloads until the user explicitly retries.
+- [x] 1.7 Reject edits to incomplete pages atomically while OCR is pending or running.
 
 ## 2. Wait for saved edits before export
 
@@ -21,5 +23,6 @@
 - [x] 3.1 Add regression coverage for reconnect, stopping, and resuming, and verify heartbeat ordering without requiring the first frame to carry data.
 - [x] 3.2 Run the regression tests and exercise import, Stop, edit, and export through Vite and FastAPI.
 - [x] 3.3 Delay a save, attempt both navigation paths, return a failed PUT, and verify export contains the value acknowledged on retry.
+- [x] 3.4 Verify stale-tab editing and reload of a corrected failed job through the API and browser.
 
 Issue #203 supplies store mutation safety. Verify concurrent job writes with that change in place.

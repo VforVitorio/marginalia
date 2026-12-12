@@ -72,7 +72,7 @@ export function Review({
       .then((job) => {
         if (!active) return;
         setPages(savedPages(job.pages));
-        if (job.status === "done" || job.status === "stopped") setOcrStatus(job.status);
+        if (job.status === "done" || job.status === "stopped" || job.status === "error") setOcrStatus(job.status);
       })
       .catch((err) => {
         if (!active) return;
@@ -439,8 +439,8 @@ export function Review({
           </button>
         )}
         {ocrStatus === "error" && (
-          <button className="btn-secondary" onClick={restartOcr} disabled={pendingWork}>
-            Retry OCR
+          <button className="btn-secondary" onClick={handleResume} disabled={pendingWork}>
+            {pendingAction === "resume" ? "Retrying…" : "Retry OCR"}
           </button>
         )}
         {ocrStatus === "disconnected" && (
