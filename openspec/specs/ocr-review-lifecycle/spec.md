@@ -1,4 +1,10 @@
-## ADDED Requirements
+# ocr-review-lifecycle Specification
+
+## Purpose
+
+Define how OCR review jobs recover across interruptions, preserve edits, and gate export until data is saved.
+
+## Requirements
 
 ### Requirement: Reconnect to OCR
 

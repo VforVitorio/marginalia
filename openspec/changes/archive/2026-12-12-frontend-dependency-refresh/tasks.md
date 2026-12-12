@@ -9,4 +9,4 @@
 
 - [x] 2.1 Update effect and ref patterns without disabling Hooks rules; verify `npm run lint` passes.
 - [x] 2.2 Verify Vitest and the TypeScript/Vite production build pass.
-- [ ] 2.3 Run the local app in a browser and inspect Import, provider popover focus, Review stream state, and Export startup for console errors or rendering regressions.
+- [x] 2.3 Run the local app in a browser and inspect Import, provider popover focus, Review stream state, and Export startup for console errors or rendering regressions.

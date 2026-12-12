@@ -9,4 +9,4 @@
 ## 2. Verify the branch model
 
 - [x] 2.1 Validate this OpenSpec change and confirm the project has the core profile and spec-driven schema.
-- [ ] 2.2 Run the required local CI checks before merging the bootstrap PR, then confirm CI and security workflows trigger on the first dev push.
+- [x] 2.2 Run the required local CI checks before merging the bootstrap PR, then confirm CI and security workflows trigger on the first dev push.
