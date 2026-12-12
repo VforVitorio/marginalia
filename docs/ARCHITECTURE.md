@@ -76,14 +76,16 @@ subscription).
 A pure function `(notebooks, strategies, vault_root) -> list[ExportedNote]`. Strategies are **combinable**;
 in the MVP `mirror` (always) + `wikilinks` (toggle):
 
-- **`mirror`**: dest = `vault / <source relative path> / <notebook>.md`. One notebook = one note; pages are
-  `## Page N` sections.
+- **`mirror`**: writes one transcript per notebook at `vault / <source relative path> / <notebook>.md`.
+  The exporter checks the source header and a SHA-256 fingerprint before replacing a transcript.
+  An edited transcript or a legacy export without a fingerprint causes a conflict and stays in place.
 - **`wikilinks`**: creates an index in each non-root folder with links to its child indexes and notebooks.
   The exporter prefers `<folder>.md` and uses `<folder> (index).md` when the preferred path is occupied.
-  Later exports reuse the marked index and add links to its managed block. Unmarked notes, including
-  indexes from older versions, stay in place. If both index paths are occupied and neither contains
-  a managed index, or a transcript would replace an existing index, export reports a conflict before
-  writing.
+  Later exports reuse the marked index and add links to its managed block. A transcript marker keeps
+  the note out of index selection even if its frontmatter changes. Markers in fenced code and HTML
+  `<pre>` blocks are ignored. Symbolic links at either filename count as occupied.
+  Export reports a conflict before writing if a transcript destination is blocked or neither index
+  path can be used.
 
 **Where the hierarchy comes from:** the **source folder tree** (the synced folder), not from inside a PDF —
 a Scribe export is a flat PDF per notebook. For a loose drag & drop there is no folder context → the user

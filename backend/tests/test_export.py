@@ -2,10 +2,21 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from marginalia.export.service import ExportCollisionError, export_notes
 from marginalia.structure.mapper import NoteSource
+
+
+def _symlink(link: Path, target: Path, *, directory: bool = False) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:
+            raise
+        pytest.skip("Creating symlinks requires an additional Windows privilege")
 
 
 def test_export_writes_mirror_and_wikilinks(tmp_path) -> None:
@@ -63,6 +74,113 @@ def test_eponymous_notebook_export_keeps_transcript_and_index_stable(tmp_path) -
     assert transcript.read_bytes() == transcript_bytes
     assert "second transcript" in expected_note.read_text(encoding="utf-8")
     assert index.read_text(encoding="utf-8").splitlines()[1:-1] == ["- [[Algebra]]", "- [[Leccion 2]]"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_transcript_with_literal_index_markers_is_preserved(tmp_path, legacy: bool) -> None:
+    quoted_index = "<!-- marginalia:folder-index -->\n- [[Example]]\n<!-- /marginalia:folder-index -->"
+    original = NoteSource(name="Algebra", source_rel_dir="Algebra", pages_markdown=[quoted_index])
+    if legacy:
+        transcript = tmp_path / "Algebra" / "Algebra.md"
+        transcript.parent.mkdir()
+        transcript.write_bytes(
+            f"---\nsource: Algebra/Algebra\npages: 1\n---\n\n## Page 1\n\n{quoted_index}\n\n".encode()
+        )
+    else:
+        transcript = export_notes([original], ["mirror"], tmp_path)[0]
+    transcript_bytes = transcript.read_bytes()
+
+    next_lesson = NoteSource(name="Lecture", source_rel_dir="Algebra", pages_markdown=["reviewed"])
+    index = export_notes([next_lesson], ["wikilinks"], tmp_path)[-1]
+
+    assert transcript.read_bytes() == transcript_bytes
+    assert index.name == "Algebra (index).md"
+    assert index.read_text(encoding="utf-8").splitlines()[1:-1] == ["- [[Lecture]]"]
+
+
+def test_transcript_with_edited_frontmatter_is_preserved_as_a_non_index(tmp_path) -> None:
+    quoted_index = "<!-- marginalia:folder-index -->\n- [[Example]]\n<!-- /marginalia:folder-index -->"
+    original = NoteSource(name="Algebra", source_rel_dir="Algebra", pages_markdown=[quoted_index])
+    transcript = export_notes([original], ["mirror"], tmp_path)[0]
+    edited = transcript.read_bytes().replace(b"pages: 1\n---\n", b"pages: 1\ntags:\n  - lecture\n---\n")
+    transcript.write_bytes(edited)
+
+    next_lesson = NoteSource(name="Lecture", source_rel_dir="Algebra", pages_markdown=["reviewed"])
+    index = export_notes([next_lesson], ["wikilinks"], tmp_path)[-1]
+
+    assert transcript.read_bytes() == edited
+    assert index.name == "Algebra (index).md"
+    assert index.read_text(encoding="utf-8").splitlines()[1:-1] == ["- [[Lecture]]"]
+
+
+@pytest.mark.parametrize(
+    ("prefix", "opener", "closer"),
+    [
+        ("# Markdown examples\n\n", "````markdown", "````"),
+        ("# Markdown examples\n\n", "~~~ markdown", "~~~"),
+        ("\ufeff", "```md", "```"),
+        ("\ufeff", '<PRE class="example">', "</PRE>"),
+        ("", "<div><pre>", "</pre></div>"),
+        ("", '<div>\n    <pre\n      title="example > result">', "    </pre\n    >\n</div>"),
+    ],
+)
+def test_user_note_with_index_example_is_preserved(tmp_path, prefix: str, opener: str, closer: str) -> None:
+    folder = tmp_path / "Algebra"
+    folder.mkdir()
+    user_note = folder / "Algebra.md"
+    example = (
+        f"{prefix}{opener}\n"
+        "<!-- marginalia:folder-index -->\n- [[Example]]\n<!-- /marginalia:folder-index -->\n"
+        f"{closer}\n"
+    ).encode()
+    user_note.write_bytes(example)
+
+    lecture = NoteSource(name="Lecture", source_rel_dir="Algebra", pages_markdown=["reviewed"])
+    index = export_notes([lecture], ["wikilinks"], tmp_path)[-1]
+
+    assert user_note.read_bytes() == example
+    assert index.name == "Algebra (index).md"
+    assert index.read_text(encoding="utf-8").splitlines()[1:-1] == ["- [[Lecture]]"]
+
+
+@pytest.mark.parametrize(("opener", "closer"), [("```md", "```"), ("<div>\n<pre>", "</pre>\n</div>")])
+def test_generated_index_reuses_markers_outside_code_examples(tmp_path, opener: str, closer: str) -> None:
+    first = NoteSource(name="Lecture", source_rel_dir="Algebra", pages_markdown=["reviewed"])
+    index = export_notes([first], ["wikilinks"], tmp_path)[-1]
+    original = index.read_bytes()
+    example_markdown = (
+        f"\ufeff{opener}\n<!-- marginalia:folder-index -->\n- [[Example]]\n"
+        f"<!-- /marginalia:folder-index -->\n<!-- marginalia:transcript -->\n{closer}\n\n"
+    ).encode()
+    index.write_bytes(example_markdown + original)
+    second = NoteSource(name="Second", source_rel_dir="Algebra", pages_markdown=["reviewed"])
+
+    assert export_notes([second], ["wikilinks"], tmp_path)[-1] == index
+    expected = original.replace(b"- [[Lecture]]\n", b"- [[Lecture]]\n- [[Second]]\n")
+    assert index.read_bytes() == example_markdown + expected
+
+
+@pytest.mark.parametrize("newlines_only", [False, True])
+def test_modified_transcript_is_preserved_before_any_export_writes(tmp_path, newlines_only: bool) -> None:
+    source = NoteSource(name="Lecture", source_rel_dir="Algebra", pages_markdown=["original"])
+    note = export_notes([source], ["mirror"], tmp_path)[0]
+    original = note.read_bytes()
+    assert b"<!-- marginalia:transcript sha256=" in original
+    assert export_notes([source], ["mirror"], tmp_path) == [note]
+    assert note.read_bytes() == original
+    updated = NoteSource(name="Lecture", source_rel_dir="Algebra", pages_markdown=["updated"])
+    assert export_notes([updated], ["mirror"], tmp_path) == [note]
+    refreshed = note.read_bytes()
+    assert b"updated" in refreshed
+    assert refreshed != original
+    edited = refreshed.replace(b"\n", b"\r\n") if newlines_only else refreshed + b"# Obsidian annotation\n"
+    note.write_bytes(edited)
+
+    with pytest.raises(ExportCollisionError, match=r"Algebra/Lecture\.md"):
+        export_notes([source], ["wikilinks"], tmp_path)
+
+    assert note.read_bytes() == edited
+    assert list(note.parent.iterdir()) == [note]
 
 
 def test_eponymous_notebook_cannot_take_existing_index_path(tmp_path) -> None:
@@ -133,6 +251,50 @@ def test_occupied_index_candidates_abort_before_writing_transcript(tmp_path) -> 
     assert sorted(folder.iterdir()) == sorted((preferred, suffixed))
     assert preferred.read_bytes() == b"# My topic\r\n"
     assert suffixed.read_bytes() == b"- [[Legacy list]]\r\n"
+
+
+@pytest.mark.parametrize("link_target", ["outside", "circular"])
+def test_unsafe_preferred_index_uses_safe_fallback(tmp_path, link_target: str) -> None:
+    vault = tmp_path / "vault"
+    folder = vault / "Algebra"
+    folder.mkdir(parents=True)
+    outside = tmp_path / "outside.md"
+    outside_bytes = b"<!-- marginalia:folder-index -->\n- [[Existing]]\n<!-- /marginalia:folder-index -->\n"
+    outside.write_bytes(outside_bytes)
+    preferred = folder / "Algebra.md"
+    target = outside if link_target == "outside" else preferred
+    _symlink(preferred, target)
+    lesson = NoteSource(name="Lecture", source_rel_dir="Algebra", pages_markdown=["reviewed"])
+    fallback = folder / "Algebra (index).md"
+
+    assert export_notes([lesson], ["wikilinks"], vault) == [folder / "Lecture.md", fallback]
+    assert fallback.read_text(encoding="utf-8").splitlines()[1:-1] == ["- [[Lecture]]"]
+    assert preferred.is_symlink()
+    assert outside.read_bytes() == outside_bytes
+
+
+def test_unsafe_fallback_does_not_block_safe_preferred_index(tmp_path) -> None:
+    vault = tmp_path / "vault"
+    folder = vault / "Algebra"
+    folder.mkdir(parents=True)
+    outside = tmp_path / "missing.md"
+    fallback = folder / "Algebra (index).md"
+    _symlink(fallback, outside)
+    lesson = NoteSource(name="Lecture", source_rel_dir="Algebra", pages_markdown=["reviewed"])
+
+    assert export_notes([lesson], ["wikilinks"], vault) == [folder / "Lecture.md", folder / "Algebra.md"]
+    assert fallback.is_symlink()
+    assert not outside.exists()
+
+
+def test_internal_directory_symlink_keeps_export_inside_vault(tmp_path) -> None:
+    folder = tmp_path / "Notes"
+    folder.mkdir()
+    _symlink(tmp_path / "Alias", folder, directory=True)
+    lesson = NoteSource(name="Lecture", source_rel_dir="Alias", pages_markdown=["reviewed"])
+
+    assert export_notes([lesson], ["wikilinks"], tmp_path) == [folder / "Lecture.md", folder / "Alias.md"]
+    assert "reviewed" in (folder / "Lecture.md").read_text(encoding="utf-8")
 
 
 def test_duplicate_transcript_destinations_abort_before_writing(tmp_path) -> None:
