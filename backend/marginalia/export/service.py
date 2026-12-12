@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from stat import S_IMODE
+from stat import S_IMODE, S_ISREG
 from tempfile import NamedTemporaryFile
 from threading import Lock
 
@@ -25,6 +25,9 @@ _INDEX_BLOCK = re.compile(
     rf"^{_INDEX_BEGIN}(?P<newline>\r?\n)(?P<links>(?:- \[\[[^\r\n]*\]\]\r?\n)*)^{_INDEX_END}(?=\r?$)",
     re.MULTILINE,
 )
+_TRANSCRIPT_MARKER = "<!-- marginalia:transcript -->"
+_TRANSCRIPT_HEADER = re.compile(r"\A---\nsource: (?P<source>[^\n]+)\npages: (?P<pages>0|[1-9][0-9]*)\n---\n\n")
+_FENCE_LINE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})(?P<tail>.*)$")
 _EXPORT_LOCK = Lock()
 
 
@@ -66,7 +69,7 @@ def render_note(env: Environment, plan: NotePlan) -> str:
 
 def _render_content(env: Environment, source: NoteSource) -> str:
     template = env.get_template("note.md.j2")
-    return template.render(source=_source_label(source), pages=source.pages_markdown)
+    return template.render(source=_source_label(source), pages=source.pages_markdown, marker=_TRANSCRIPT_MARKER)
 
 
 def _source_label(source: NoteSource) -> str:
@@ -97,28 +100,44 @@ def _index_markdown(index: _Index, planned: tuple[str, ...]) -> str:
     return index.markdown[:start] + merged + index.markdown[end:]
 
 
+def _resolve_directory(path: Path, label: str) -> Path:
+    try:
+        try:
+            # Strict resolution reports a link loop even when pathlib's default would suppress it.
+            return path.resolve(strict=True)
+        except (FileNotFoundError, NotADirectoryError):
+            return path.resolve()
+    except (OSError, RuntimeError) as error:
+        raise ExportCollisionError(f"Export destination {label} has an unresolvable directory.") from error
+
+
 def _destination(root: Path, relative: PurePosixPath) -> Path:
     path = root / str(relative)
-    resolved = path.resolve()
-    if resolved == root or not resolved.is_relative_to(root):
+    parent = _resolve_directory(path.parent, relative.as_posix())
+    if not parent.is_relative_to(root):
         raise ValueError(f"Note path escapes the vault: {relative}")
-    # Preserve the last component if it is a link so preflight treats it as occupied.
-    if path.is_symlink():
-        return path.parent.resolve() / path.name
-    return resolved
+    # Keep the filename unresolved so a link is always an occupied destination.
+    return parent / path.name
 
 
 def _occupied(dest: Path) -> bool:
-    return dest.is_symlink() or dest.exists()
+    try:
+        dest.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        # A destination that cannot be inspected is unsafe to create or replace.
+        return True
+    return True
 
 
 def _read_markdown(dest: Path) -> str | None:
-    if dest.is_symlink() or not dest.is_file():
-        return None
     try:
-        return dest.read_bytes().decode("utf-8")
-    except UnicodeDecodeError:
+        if S_ISREG(dest.lstat().st_mode):
+            return dest.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
         return None
+    return None
 
 
 def _collision(root: Path, dest: Path, reason: str) -> ExportCollisionError:
@@ -138,21 +157,63 @@ def _validate_parent_paths(root: Path, reserved: set[Path]) -> None:
                 raise _collision(root, dest, "requires a parent folder occupied by a file")
 
 
+def _has_legacy_pages(body: str, pages: str) -> bool:
+    first_heading = "## Page 1\n\n"
+    if pages == "0" or not body.startswith(first_heading):
+        return False
+
+    page = 1
+    position = len(first_heading)
+    while str(page) != pages:
+        page += 1
+        heading = f"\n\n## Page {page}\n\n"
+        start = body.find(heading, position)
+        if start == -1:
+            return False
+        position = start + len(heading)
+    return body.endswith("\n\n", position)
+
+
+def _owns_transcript(markdown: str, source: NoteSource) -> bool:
+    normalized = markdown.replace("\r\n", "\n")
+    header = _TRANSCRIPT_HEADER.match(normalized)
+    if header is None or header["source"] != _source_label(source):
+        return False
+    body = normalized[header.end() :]
+    return body.startswith(f"{_TRANSCRIPT_MARKER}\n") or _has_legacy_pages(body, header["pages"])
+
+
 def _prepare_notebook(root: Path, dest: Path, source: NoteSource, env: Environment) -> _Write:
     previous = _read_markdown(dest)
-    if _occupied(dest):
-        lines = previous.splitlines() if previous is not None else []
-        source_line = f"source: {_source_label(source)}"
-        # Older transcripts already carry this header. Keep re-export working for the same source.
-        if (
-            len(lines) < 4
-            or lines[:2] != ["---", source_line]
-            or not lines[2].startswith("pages: ")
-            or not lines[2].removeprefix("pages: ").isdigit()
-            or lines[3] != "---"
-        ):
-            raise _collision(root, dest, "is occupied by a file other than this notebook's transcript")
+    if _occupied(dest) and (previous is None or not _owns_transcript(previous, source)):
+        raise _collision(root, dest, "is occupied by a file other than this notebook's transcript")
     return _Write(dest, _render_content(env, source), previous)
+
+
+def _inside_code_fence(markdown: str) -> bool:
+    opening = ""
+    for line in markdown.splitlines():
+        match = _FENCE_LINE.match(line)
+        if match is None:
+            continue
+        marker, tail = match["marker"], match["tail"]
+        if opening:
+            if marker.startswith(opening) and not tail.strip():
+                opening = ""
+        elif marker[0] == "~" or "`" not in tail:
+            opening = marker
+    return bool(opening)
+
+
+def _managed_index_block(markdown: str) -> re.Match[str] | None:
+    if _TRANSCRIPT_HEADER.match(markdown.replace("\r\n", "\n")) is not None:
+        return None
+    if markdown.count(_INDEX_BEGIN) != 1 or markdown.count(_INDEX_END) != 1:
+        return None
+    block = _INDEX_BLOCK.search(markdown)
+    if block is None or _inside_code_fence(markdown[: block.start()]):
+        return None
+    return block
 
 
 def _select_index(root: Path, folder: PurePosixPath, reserved: set[Path]) -> _Index:
@@ -167,9 +228,9 @@ def _select_index(root: Path, folder: PurePosixPath, reserved: set[Path]) -> _In
             available.append(dest)
             continue
         markdown = _read_markdown(dest)
-        if markdown is None or markdown.count(_INDEX_BEGIN) != 1 or markdown.count(_INDEX_END) != 1:
+        if markdown is None:
             continue
-        block = _INDEX_BLOCK.search(markdown)
+        block = _managed_index_block(markdown)
         if block is not None:
             owned.append(_Index(dest, markdown, block))
 
@@ -243,7 +304,7 @@ def export_notes(sources: list[NoteSource], strategies: list[Strategy], vault_ro
     Raises ``ExportCollisionError`` for a destination conflict and ``ValueError`` for a path
     outside the vault.
     """
-    root = vault_root.resolve()
+    root = _resolve_directory(vault_root, str(vault_root))
     # Keep index selection and link accumulation together across concurrent app requests.
     with _EXPORT_LOCK:
         writes = _plan_writes(root, build_plan(sources, strategies))

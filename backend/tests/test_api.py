@@ -149,14 +149,22 @@ def test_separate_scanned_job_exports_preserve_both_transcripts_and_the_index(tm
     assert index.read_text(encoding="utf-8").splitlines()[1:-1] == ["- [[Algebra]]", "- [[Leccion 2]]"]
 
 
-def test_export_returns_conflict_for_existing_vault_note(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "existing",
+    [
+        b"# My own transcript\r\n",
+        b"---\r\nsource: Math/lecture\r\npages: 1\r\n---\r\n\r\n",
+        b"---\r\nsource: Math/lecture\r\npages: 2\r\n---\r\n\r\n## Page 1\r\n\r\nMy text\r\n\r\n",
+    ],
+)
+def test_export_returns_conflict_for_existing_vault_note(tmp_path, monkeypatch, existing: bytes) -> None:
     monkeypatch.chdir(tmp_path)
     client = TestClient(app)
     vault = tmp_path / "vault"
     folder = vault / "Math"
     folder.mkdir(parents=True)
     note = folder / "lecture.md"
-    note.write_bytes(b"# My own transcript\r\n")
+    note.write_bytes(existing)
     created = client.post("/api/jobs", files={"file": ("lecture.pdf", _one_page_pdf(), "application/pdf")})
     assert created.status_code == 200
     job_id = created.json()["job_id"]
@@ -175,8 +183,49 @@ def test_export_returns_conflict_for_existing_vault_note(tmp_path, monkeypatch) 
 
     assert response.status_code == 409
     assert "Math/lecture.md" in response.json()["detail"]
-    assert note.read_bytes() == b"# My own transcript\r\n"
+    assert note.read_bytes() == existing
     assert list(folder.iterdir()) == [note]
+
+
+@pytest.mark.parametrize("blocked", ["lecture.md", "Math", "Math.md"])
+def test_export_returns_conflict_for_circular_symlinks(tmp_path, monkeypatch, blocked: str) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(app)
+    vault = tmp_path / "vault"
+    folder = vault / "Math"
+    if blocked == "Math":
+        vault.mkdir()
+        link = folder
+    else:
+        folder.mkdir(parents=True)
+        link = folder / blocked
+    try:
+        link.symlink_to(link, target_is_directory=blocked == "Math")
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:
+            raise
+        pytest.skip("Creating symlinks requires an additional Windows privilege")
+
+    fallback = folder / "Math (index).md"
+    if blocked == "Math.md":
+        fallback.write_bytes(b"# A user note\n")
+    created = client.post("/api/jobs", files={"file": ("lecture.pdf", _one_page_pdf(), "application/pdf")})
+    assert created.status_code == 200
+    job_id = created.json()["job_id"]
+
+    response = client.post(
+        f"/api/jobs/{job_id}/export",
+        json={"vault_path": str(vault), "strategies": ["wikilinks"], "target_dir": "Math"},
+    )
+
+    assert response.status_code == 409
+    assert blocked in response.json()["detail"]
+    assert link.is_symlink()
+    if blocked == "Math.md":
+        assert fallback.read_bytes() == b"# A user note\n"
+        assert sorted(folder.iterdir()) == sorted((link, fallback))
+    else:
+        assert list(link.parent.iterdir()) == [link]
 
 
 def test_export_rejects_unknown_strategy(tmp_path, monkeypatch) -> None:
