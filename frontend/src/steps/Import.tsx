@@ -11,7 +11,7 @@
  * updateSettings() then re-scans immediately.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   createJobFromFile,
   createJobFromScan,
@@ -35,7 +35,7 @@ export function Import({ onJobCreated }: ImportProps) {
   const [error, setError] = useState<string | null>(null);
 
   const [scannedPdfs, setScannedPdfs] = useState<ScannedPdf[] | null>(null);
-  const [scanning, setScanning] = useState(false);
+  const [scanning, setScanning] = useState(true);
   const [scanError, setScanError] = useState<string | null>(null);
 
   // Scan-folder configuration state.
@@ -96,17 +96,17 @@ export function Import({ onJobCreated }: ImportProps) {
 
   // ── Folder scan ──────────────────────────────────────────────────────────
 
-  async function handleScan() {
+  const loadScannedPdfs = useCallback(() => {
+    return scanFolder()
+      .then((result) => setScannedPdfs(result.pdfs))
+      .catch((err) => setScanError(err instanceof Error ? err.message : "Scan failed."))
+      .finally(() => setScanning(false));
+  }, []);
+
+  function handleScan() {
     setScanning(true);
     setScanError(null);
-    try {
-      const result = await scanFolder();
-      setScannedPdfs(result.pdfs);
-    } catch (err) {
-      setScanError(err instanceof Error ? err.message : "Scan failed.");
-    } finally {
-      setScanning(false);
-    }
+    void loadScannedPdfs();
   }
 
   async function handleOpenScanned(pdf: ScannedPdf) {
@@ -148,7 +148,7 @@ export function Import({ onJobCreated }: ImportProps) {
   // Auto-scan on mount to give a useful default state.
   // Also load the current scan_folder from settings and fetch suggestions.
   useEffect(() => {
-    handleScan();
+    void loadScannedPdfs();
 
     async function bootstrap() {
       try {
@@ -165,7 +165,7 @@ export function Import({ onJobCreated }: ImportProps) {
     }
 
     bootstrap();
-  }, []);
+  }, [loadScannedPdfs]);
 
   const dropZoneClass = [
     "relative flex flex-col items-center justify-center gap-4 rounded-xl border-2 border-dashed p-8 transition-all duration-200 cursor-pointer select-none min-h-[200px]",

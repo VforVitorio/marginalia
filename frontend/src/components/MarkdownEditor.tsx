@@ -62,12 +62,11 @@ export const MarkdownEditor = memo(function MarkdownEditor({
     }
   }, [editing]);
 
-  // If streaming starts while in edit mode, return to preview.
-  useEffect(() => {
-    if (streaming) setEditing(false);
-  }, [streaming]);
+  if (streaming && editing) {
+    setEditing(false);
+  }
 
-  if (editing) {
+  if (editing && !streaming) {
     return (
       <textarea
         ref={textareaRef}
