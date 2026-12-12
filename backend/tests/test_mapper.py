@@ -12,7 +12,9 @@ Covers:
 
 from __future__ import annotations
 
-from marginalia.structure.mapper import NoteSource, build_plan
+from pathlib import PurePosixPath
+
+from marginalia.structure.mapper import NotePlan, NoteSource, build_plan
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -31,12 +33,9 @@ def _index_dests(plans) -> set[str]:
     return {p.dest_path.as_posix() for p in plans if p.links is not None}
 
 
-def _index_links(plans, dest_posix: str) -> tuple[str, ...] | None:
-    """Return the links tuple for the index at ``dest_posix``, or None if not found."""
-    for p in plans:
-        if p.links is not None and p.dest_path.as_posix() == dest_posix:
-            return p.links
-    return None
+def _index_plan(plans: list[NotePlan], dest_posix: str) -> NotePlan:
+    """Return the index plan at the expected relative path."""
+    return next(plan for plan in plans if plan.links is not None and plan.dest_path.as_posix() == dest_posix)
 
 
 # ---------------------------------------------------------------------------
@@ -128,14 +127,13 @@ def test_wikilinks_nested_tree_quantum_example() -> None:
     assert "Quantum/Quantum.md" in index_dests
     assert "Quantum/Exercises/Exercises.md" in index_dests
 
-    quantum_links = _index_links(plans, "Quantum/Quantum.md")
-    assert quantum_links is not None
-    # Child folder "Exercises" comes first, then notebooks sorted.
-    assert quantum_links == ("Exercises", "Mechanics", "Thermodynamics")
+    quantum = _index_plan(plans, "Quantum/Quantum.md")
+    assert quantum.child_folders == (PurePosixPath("Quantum/Exercises"),)
+    assert quantum.links == ("Mechanics", "Thermodynamics")
 
-    exercises_links = _index_links(plans, "Quantum/Exercises/Exercises.md")
-    assert exercises_links is not None
-    assert exercises_links == ("ProblemSet1", "ProblemSet2")
+    exercises = _index_plan(plans, "Quantum/Exercises/Exercises.md")
+    assert exercises.child_folders == ()
+    assert exercises.links == ("ProblemSet1", "ProblemSet2")
 
 
 def test_wikilinks_intermediate_folder_with_only_subfolders() -> None:
@@ -155,31 +153,33 @@ def test_wikilinks_intermediate_folder_with_only_subfolders() -> None:
     assert "a/b/c/c.md" in index_dests
 
     # a's index links child folder "b" only (no direct notebooks).
-    a_links = _index_links(plans, "a/a.md")
-    assert a_links == ("b",)
+    a_index = _index_plan(plans, "a/a.md")
+    assert a_index.child_folders == (PurePosixPath("a/b"),)
+    assert a_index.links == ()
 
     # a/b's index links child folder "c" only.
-    ab_links = _index_links(plans, "a/b/b.md")
-    assert ab_links == ("c",)
+    ab_index = _index_plan(plans, "a/b/b.md")
+    assert ab_index.child_folders == (PurePosixPath("a/b/c"),)
+    assert ab_index.links == ()
 
     # Leaf index links both notebooks.
-    abc_links = _index_links(plans, "a/b/c/c.md")
-    assert abc_links == ("NoteX", "NoteY")
+    abc_index = _index_plan(plans, "a/b/c/c.md")
+    assert abc_index.child_folders == ()
+    assert abc_index.links == ("NoteX", "NoteY")
 
 
-def test_wikilinks_link_order_subfolders_before_notebooks() -> None:
-    """Child folders must precede notebooks in the links tuple, both groups sorted."""
+def test_wikilinks_sorts_child_folders_and_notebook_links() -> None:
+    """Each group is sorted before the export service renders them."""
     sources = [
         _src("ZNote", "folder"),
         _src("ANote", "folder"),
-        _src("Item", "folder/child1"),
         _src("Item", "folder/child2"),
+        _src("Item", "folder/child1"),
     ]
     plans = build_plan(sources, ["mirror", "wikilinks"])
-    folder_links = _index_links(plans, "folder/folder.md")
-    assert folder_links is not None
-    # child1 and child2 come first (sorted), then ANote then ZNote.
-    assert folder_links == ("child1", "child2", "ANote", "ZNote")
+    index = _index_plan(plans, "folder/folder.md")
+    assert index.child_folders == (PurePosixPath("folder/child1"), PurePosixPath("folder/child2"))
+    assert index.links == ("ANote", "ZNote")
 
 
 # ---------------------------------------------------------------------------

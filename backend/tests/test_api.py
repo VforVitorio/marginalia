@@ -98,6 +98,65 @@ def test_loose_upload_exports_under_target_dir(tmp_path, monkeypatch) -> None:
     assert any("inbox" in path and path.endswith("memo.md") for path in written)
 
 
+def test_separate_scanned_job_exports_preserve_both_transcripts_and_the_index(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(app)
+    scan_root = tmp_path / "scribe"
+    scanned_folder = scan_root / "Algebra"
+    scanned_folder.mkdir(parents=True)
+    pdf = _one_page_pdf()
+    (scanned_folder / "Algebra.pdf").write_bytes(pdf)
+    (scanned_folder / "Leccion 2.pdf").write_bytes(pdf)
+    assert client.put("/api/settings", json={"scan_folder": str(scan_root)}).status_code == 200
+    vault = tmp_path / "vault"
+    index = vault / "Algebra" / "Algebra (index).md"
+    first_note = vault / "Algebra" / "Algebra.md"
+    first_note_bytes = b""
+
+    for name in ("Algebra", "Leccion 2"):
+        created = client.post("/api/jobs", data={"rel_path": f"Algebra/{name}.pdf"})
+        assert created.status_code == 200
+        job_id = created.json()["job_id"]
+        edited = client.put(f"/api/jobs/{job_id}/pages/1", json={"markdown": f"Transcript of {name}"})
+        assert edited.status_code == 200
+        exported = client.post(
+            f"/api/jobs/{job_id}/export",
+            json={"vault_path": str(vault), "strategies": ["wikilinks"]},
+        )
+        assert exported.status_code == 200
+        note = vault / "Algebra" / f"{name}.md"
+        assert [Path(path) for path in exported.json()["written"]] == [note, index]
+        assert f"Transcript of {name}" in note.read_text(encoding="utf-8")
+        if note == first_note:
+            first_note_bytes = first_note.read_bytes()
+
+    assert first_note.read_bytes() == first_note_bytes
+    assert index.read_text(encoding="utf-8").splitlines()[1:-1] == ["- [[Algebra]]", "- [[Leccion 2]]"]
+
+
+def test_export_returns_conflict_for_existing_vault_note(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(app)
+    vault = tmp_path / "vault"
+    folder = vault / "Math"
+    folder.mkdir(parents=True)
+    note = folder / "lecture.md"
+    note.write_bytes(b"# My own transcript\r\n")
+    created = client.post("/api/jobs", files={"file": ("lecture.pdf", _one_page_pdf(), "application/pdf")})
+    assert created.status_code == 200
+    job_id = created.json()["job_id"]
+
+    response = client.post(
+        f"/api/jobs/{job_id}/export",
+        json={"vault_path": str(vault), "strategies": ["wikilinks"], "target_dir": "Math"},
+    )
+
+    assert response.status_code == 409
+    assert "Math/lecture.md" in response.json()["detail"]
+    assert note.read_bytes() == b"# My own transcript\r\n"
+    assert list(folder.iterdir()) == [note]
+
+
 def test_export_rejects_unknown_strategy(tmp_path, monkeypatch) -> None:
     """BE-19: a typo'd strategy (free text) must 422, not silently export mirror-only."""
     monkeypatch.chdir(tmp_path)

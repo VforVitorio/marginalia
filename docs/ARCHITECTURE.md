@@ -78,8 +78,12 @@ in the MVP `mirror` (always) + `wikilinks` (toggle):
 
 - **`mirror`**: dest = `vault / <source relative path> / <notebook>.md`. One notebook = one note; pages are
   `## Page N` sections.
-- **`wikilinks`**: also generates/updates a per-folder index note (`<folder>.md`) with one `[[notebook]]`
-  per notebook in it. This materializes the structure as links, which is Obsidian's value.
+- **`wikilinks`**: creates an index in each non-root folder with links to its child indexes and notebooks.
+  The exporter prefers `<folder>.md` and uses `<folder> (index).md` when the preferred path is occupied.
+  Later exports reuse the marked index and add links to its managed block. Unmarked notes, including
+  indexes from older versions, stay in place. If both index paths are occupied and neither contains
+  a managed index, or a transcript would replace an existing index, export reports a conflict before
+  writing.
 
 **Where the hierarchy comes from:** the **source folder tree** (the synced folder), not from inside a PDF —
 a Scribe export is a flat PDF per notebook. For a loose drag & drop there is no folder context → the user
