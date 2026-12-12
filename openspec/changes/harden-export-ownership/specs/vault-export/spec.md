@@ -4,12 +4,17 @@
 
 ### Requirement: Index markers in quoted content
 
-The exporter SHALL ignore index delimiters inside transcripts, fenced code, and HTML `<pre>` blocks. A UTF-8 BOM at the start of a note SHALL be ignored during index recognition and preserved when writing the file.
+Notes with a transcript header or a transcript marker outside code examples SHALL be ineligible for index updates. The exporter SHALL ignore export markers inside fenced code and HTML `<pre>` blocks, including nested or multiline tags. A UTF-8 BOM at the start of a note SHALL be ignored during index recognition and preserved when writing the file.
 
 #### Scenario: Transcript pages contain a literal index block
 
 - **WHEN** a transcript at an index candidate path contains the index delimiters and link list in its page content
 - **THEN** the exporter preserves that transcript and uses another safe index path if available
+
+#### Scenario: An editor changes a transcript's frontmatter
+
+- **WHEN** a marked transcript contains a literal index block and its frontmatter has been edited
+- **THEN** the exporter preserves the exact transcript bytes and uses another safe index path if available
 
 #### Scenario: A user note shows a code example of an index
 

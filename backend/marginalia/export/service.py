@@ -31,8 +31,10 @@ _INDEX_BLOCK = re.compile(
 _TRANSCRIPT_MARKER = "<!-- marginalia:transcript sha256={} -->"
 _TRANSCRIPT_HEADER = re.compile(r"\A---\r?\nsource: (?P<source>[^\r\n]+)\r?\npages: [0-9]+\r?\n---\r?\n\r?\n")
 _TRANSCRIPT_DIGEST = re.compile(_TRANSCRIPT_MARKER.format(r"(?P<digest>[0-9a-f]{64})") + r"(?=\r?\n)")
+_TRANSCRIPT_COMMENT = re.compile(r"^ {0,3}<!-- marginalia:transcript(?:[ \t]+[^<>]*)?-->[ \t]*$")
 _FENCE_LINE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})(?P<tail>.*)$")
-_PRE_OPEN = re.compile(r"^ {0,3}<pre(?=\s|>|$)", re.IGNORECASE)
+_PRE_OPEN = re.compile(r"<pre(?=\s|>)", re.IGNORECASE)
+_TAG_TAIL = re.compile(r"""(?:[^<>"']|"[^"]*"|'[^']*')*>""")
 _PRE_CLOSE = re.compile(r"</pre\s*>", re.IGNORECASE)
 _EXPORT_LOCK = Lock()
 
@@ -186,9 +188,24 @@ def _prepare_notebook(root: Path, dest: Path, source: NoteSource, env: Environme
     return _Write(dest, _render_content(env, source), previous)
 
 
-def _unquoted_index_markers(markdown: str) -> Iterator[tuple[str, int]]:
+def _preformatted_end(markdown: str, start: int, end: int) -> int:
+    pre_end = start
+    for opener in _PRE_OPEN.finditer(markdown, start, end):
+        if opener.start() < pre_end:
+            continue
+        tag = _TAG_TAIL.match(markdown, opener.end())
+        if tag is None:
+            continue
+        closing = _PRE_CLOSE.search(markdown, tag.end())
+        pre_end = closing.end() if closing else len(markdown)
+        if pre_end >= end:
+            break
+    return pre_end
+
+
+def _unquoted_export_markers(markdown: str) -> Iterator[tuple[str, int]]:
     opening = ""
-    inside_pre = False
+    pre_end = 0
     offset = 0
     for raw_line in markdown.splitlines(keepends=True):
         start = offset
@@ -197,8 +214,9 @@ def _unquoted_index_markers(markdown: str) -> Iterator[tuple[str, int]]:
         if start == 0:
             line = line.removeprefix("\ufeff")
 
-        if inside_pre:
-            inside_pre = _PRE_CLOSE.search(line) is None
+        if start < pre_end:
+            if pre_end < offset:
+                pre_end = _preformatted_end(markdown, pre_end, offset)
             continue
         fence = _FENCE_LINE.match(line)
         if opening:
@@ -206,16 +224,16 @@ def _unquoted_index_markers(markdown: str) -> Iterator[tuple[str, int]]:
                 opening = ""
         elif fence and (fence["marker"][0] == "~" or "`" not in fence["tail"]):
             opening = fence["marker"]
-        elif _PRE_OPEN.match(line):
-            inside_pre = _PRE_CLOSE.search(line) is None
-        elif line in (_INDEX_BEGIN, _INDEX_END):
+        elif line in (_INDEX_BEGIN, _INDEX_END) or _TRANSCRIPT_COMMENT.fullmatch(line):
             yield line, start
+        else:
+            pre_end = _preformatted_end(markdown, start, offset)
 
 
 def _managed_index_block(markdown: str) -> re.Match[str] | None:
     if _TRANSCRIPT_HEADER.match(markdown.removeprefix("\ufeff")) is not None:
         return None
-    markers = list(_unquoted_index_markers(markdown))
+    markers = list(_unquoted_export_markers(markdown))
     if len(markers) != 2 or markers[0][0] != _INDEX_BEGIN or markers[1][0] != _INDEX_END:
         return None
     return _INDEX_BLOCK.match(markdown, markers[0][1])

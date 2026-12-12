@@ -7,7 +7,7 @@ A transcript can contain the same comments as a folder index. Its own export mar
 ## What Changes
 
 - Add a SHA-256 fingerprint to generated transcripts. Preserve any file with a missing or mismatched fingerprint.
-- Ignore index markers inside transcripts, fenced code, and HTML `<pre>` blocks, including files with a UTF-8 BOM.
+- Keep marked transcripts out of index selection even when their frontmatter changes. Ignore marker text in fenced code and HTML `<pre>` blocks, including files with a UTF-8 BOM.
 - Treat unsafe index paths as unavailable. Return HTTP 409 when a circular link blocks a transcript or no safe index path remains.
 
 ## Capabilities

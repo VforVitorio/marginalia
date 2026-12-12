@@ -81,8 +81,9 @@ in the MVP `mirror` (always) + `wikilinks` (toggle):
   An edited transcript or a legacy export without a fingerprint causes a conflict and stays in place.
 - **`wikilinks`**: creates an index in each non-root folder with links to its child indexes and notebooks.
   The exporter prefers `<folder>.md` and uses `<folder> (index).md` when the preferred path is occupied.
-  Later exports reuse the marked index and add links to its managed block. Marker text inside a
-  transcript, fenced code, or an HTML `<pre>` block is ignored. Symbolic links at either filename count as occupied.
+  Later exports reuse the marked index and add links to its managed block. A transcript marker keeps
+  the note out of index selection even if its frontmatter changes. Markers in fenced code and HTML
+  `<pre>` blocks are ignored. Symbolic links at either filename count as occupied.
   Export reports a conflict before writing if a transcript destination is blocked or neither index
   path can be used.
 

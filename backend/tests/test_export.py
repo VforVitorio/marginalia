@@ -98,6 +98,21 @@ def test_transcript_with_literal_index_markers_is_preserved(tmp_path, legacy: bo
     assert index.read_text(encoding="utf-8").splitlines()[1:-1] == ["- [[Lecture]]"]
 
 
+def test_transcript_with_edited_frontmatter_is_preserved_as_a_non_index(tmp_path) -> None:
+    quoted_index = "<!-- marginalia:folder-index -->\n- [[Example]]\n<!-- /marginalia:folder-index -->"
+    original = NoteSource(name="Algebra", source_rel_dir="Algebra", pages_markdown=[quoted_index])
+    transcript = export_notes([original], ["mirror"], tmp_path)[0]
+    edited = transcript.read_bytes().replace(b"pages: 1\n---\n", b"pages: 1\ntags:\n  - lecture\n---\n")
+    transcript.write_bytes(edited)
+
+    next_lesson = NoteSource(name="Lecture", source_rel_dir="Algebra", pages_markdown=["reviewed"])
+    index = export_notes([next_lesson], ["wikilinks"], tmp_path)[-1]
+
+    assert transcript.read_bytes() == edited
+    assert index.name == "Algebra (index).md"
+    assert index.read_text(encoding="utf-8").splitlines()[1:-1] == ["- [[Lecture]]"]
+
+
 @pytest.mark.parametrize(
     ("prefix", "opener", "closer"),
     [
@@ -105,6 +120,8 @@ def test_transcript_with_literal_index_markers_is_preserved(tmp_path, legacy: bo
         ("# Markdown examples\n\n", "~~~ markdown", "~~~"),
         ("\ufeff", "```md", "```"),
         ("\ufeff", '<PRE class="example">', "</PRE>"),
+        ("", "<div><pre>", "</pre></div>"),
+        ("", '<div>\n    <pre\n      title="example > result">', "    </pre\n    >\n</div>"),
     ],
 )
 def test_user_note_with_index_example_is_preserved(tmp_path, prefix: str, opener: str, closer: str) -> None:
@@ -126,14 +143,15 @@ def test_user_note_with_index_example_is_preserved(tmp_path, prefix: str, opener
     assert index.read_text(encoding="utf-8").splitlines()[1:-1] == ["- [[Lecture]]"]
 
 
-def test_generated_index_reuses_markers_outside_code_examples(tmp_path) -> None:
+@pytest.mark.parametrize(("opener", "closer"), [("```md", "```"), ("<div>\n<pre>", "</pre>\n</div>")])
+def test_generated_index_reuses_markers_outside_code_examples(tmp_path, opener: str, closer: str) -> None:
     first = NoteSource(name="Lecture", source_rel_dir="Algebra", pages_markdown=["reviewed"])
     index = export_notes([first], ["wikilinks"], tmp_path)[-1]
     original = index.read_bytes()
     example_markdown = (
-        b"\xef\xbb\xbf```md\n<!-- marginalia:folder-index -->\n- [[Example]]\n"
-        b"<!-- /marginalia:folder-index -->\n```\n\n"
-    )
+        f"\ufeff{opener}\n<!-- marginalia:folder-index -->\n- [[Example]]\n"
+        f"<!-- /marginalia:folder-index -->\n<!-- marginalia:transcript -->\n{closer}\n\n"
+    ).encode()
     index.write_bytes(example_markdown + original)
     second = NoteSource(name="Second", source_rel_dir="Algebra", pages_markdown=["reviewed"])
 
