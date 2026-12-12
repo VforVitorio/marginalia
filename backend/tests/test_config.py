@@ -8,7 +8,9 @@ the plain Settings round-trip; this file is additive, not a replacement.
 from __future__ import annotations
 
 import importlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier, Lock
 
 import pytest
 
@@ -80,33 +82,44 @@ def test_write_text_atomic_overwrites_existing_file(tmp_path) -> None:
     assert target.read_text(encoding="utf-8") == '{"a": 2}'
 
 
-def test_write_text_atomic_leaves_original_untouched_on_failed_write(tmp_path, monkeypatch) -> None:
-    """A crash/error mid-write must not truncate the real file (BE-12)."""
+def test_write_text_atomic_cleans_up_after_failed_write(tmp_path: Path) -> None:
     target = tmp_path / "settings.json"
     target.write_text('{"a": 1}', encoding="utf-8")
-    tmp_target = target.with_name(f"{target.name}.tmp")
 
-    original_write_text = Path.write_text
+    with pytest.raises(UnicodeEncodeError):
+        config.write_text_atomic(target, "caf\N{LATIN SMALL LETTER E WITH ACUTE}", encoding="ascii")
 
-    def _boom(self: Path, *args: object, **kwargs: object) -> int:
-        if self == tmp_target:
-            raise OSError("disk full")
-        return original_write_text(self, *args, **kwargs)  # type: ignore[arg-type]
+    assert target.read_text(encoding="utf-8") == '{"a": 1}'
+    assert list(tmp_path.iterdir()) == [target]
 
-    monkeypatch.setattr(Path, "write_text", _boom)
 
-    with pytest.raises(OSError, match="disk full"):
-        config.write_text_atomic(target, '{"a": 2}')
+def test_concurrent_atomic_writes_use_distinct_sibling_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = tmp_path / "settings.json"
+    original_replace = config.os.replace
+    ready_to_replace = Barrier(2)
+    replace_lock = Lock()
 
-    monkeypatch.undo()
-    assert target.read_text(encoding="utf-8") == '{"a": 1}'  # untouched, not truncated
+    def replace(src: Path, dst: Path) -> None:
+        assert src.parent == dst.parent == target.parent
+        ready_to_replace.wait(timeout=5)
+        with replace_lock:
+            original_replace(src, dst)
+
+    monkeypatch.setattr(config.os, "replace", replace)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(config.write_text_atomic, target, '{"a": 1}')
+        second = workers.submit(config.write_text_atomic, target, '{"a": 2}')
+        first.result(timeout=5)
+        second.result(timeout=5)
+
+    assert target.read_text(encoding="utf-8") in {'{"a": 1}', '{"a": 2}'}
+    assert list(tmp_path.iterdir()) == [target]
 
 
 def test_save_settings_uses_atomic_write_no_tmp_left_behind(tmp_path) -> None:
     path = tmp_path / "settings.json"
     save_settings(Settings(vault_path="/vault"), path)
-    assert path.exists()
-    assert not (tmp_path / "settings.json.tmp").exists()
+    assert list(tmp_path.iterdir()) == [path]
 
 
 def test_load_settings_falls_back_to_defaults_on_malformed_json(tmp_path) -> None:
