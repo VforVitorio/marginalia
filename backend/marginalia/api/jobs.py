@@ -24,7 +24,7 @@ from marginalia.api.schemas import (
 )
 from marginalia.api.sse import sse_stream
 from marginalia.config import load_settings
-from marginalia.export.service import export_notes
+from marginalia.export.service import ExportCollisionError, export_notes
 from marginalia.ingest.pdf import Notebook, load_notebook, render_pdf
 from marginalia.ingest.scan import scan_pdfs
 from marginalia.jobs.runner import tail_job
@@ -114,6 +114,8 @@ def export_job(job_id: str, body: ExportBody, store: JobStore = Depends(get_stor
     source = _note_source(record, body.target_dir)
     try:
         written = export_notes([source], body.strategies, Path(body.vault_path))
+    except ExportCollisionError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
     except ValueError:
         raise HTTPException(status_code=400, detail="Export path escapes the vault.") from None
     return ExportOut(written=[str(path) for path in written])
