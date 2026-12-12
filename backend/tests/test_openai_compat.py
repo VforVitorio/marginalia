@@ -77,7 +77,7 @@ async def test_run_ocr_retries_incomplete_provider_stream(
         {"type": "page_delta", "index": 2, "text": "Partial"},
         {
             "type": "error",
-            "message": "The OCR provider didn't finish the page. Check the provider and reopen the job to retry.",
+            "message": "The OCR provider didn't finish the page. Check the provider, then choose Retry OCR.",
         },
     ]
     failed_job = store.load(job_id)
@@ -89,7 +89,7 @@ async def test_run_ocr_retries_incomplete_provider_stream(
     assert retried_events == [
         {"type": "page_started", "index": 2},
         {"type": "page_delta", "index": 2, "text": "Complete"},
-        {"type": "page_done", "index": 2},
+        {"type": "page_done", "index": 2, "markdown": "Complete"},
         {"type": "job_done"},
     ]
     completed_job = store.load(job_id)

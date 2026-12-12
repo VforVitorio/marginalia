@@ -22,9 +22,14 @@ from marginalia.ingest.pdf import Notebook
 # job_id reaches the filesystem from the URL, so it must be exactly the shape create() produces
 # (uuid4().hex). Anything else (path separators, "..", absolute paths) is rejected — path-traversal guard.
 _JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+JobStatus = Literal["pending", "running", "stopped", "done", "error"]
 
 # A single local process can have multiple store instances. Serialize their job record mutations.
 _JOB_MUTATION_LOCK = RLock()
+
+
+class PageEditConflictError(ValueError):
+    """The OCR state no longer permits the manual edit."""
 
 
 def _validate_job_id(job_id: str) -> str:
@@ -47,7 +52,7 @@ class JobRecord(BaseModel):
     job_id: str
     name: str
     source_rel_path: str
-    status: Literal["pending", "running", "done", "error"] = "pending"
+    status: JobStatus = "pending"
     pages: list[JobPage] = Field(default_factory=list)
 
 
@@ -120,7 +125,7 @@ class JobStore:
         """Filesystem path of a page's PNG (the API serves it as an image)."""
         return self._job_dir(job_id) / f"page_{index}.png"
 
-    def set_status(self, job_id: str, status: Literal["pending", "running", "done", "error"]) -> JobRecord:
+    def set_status(self, job_id: str, status: JobStatus) -> JobRecord:
         """Update and persist a job's status."""
         with _JOB_MUTATION_LOCK:
             record = self.load(job_id)
@@ -128,12 +133,30 @@ class JobStore:
             self._write(record)
             return record
 
-    def save_page_markdown(self, job_id: str, index: int, markdown: str, done: bool = False) -> JobRecord:
+    def save_page_markdown(
+        self,
+        job_id: str,
+        index: int,
+        markdown: str,
+        done: bool = False,
+        *,
+        expected_done: bool | None = None,
+        expected_text: str | None = None,
+    ) -> JobRecord:
         """Persist a page's transcription (from OCR or from a manual edit in the review UI)."""
         with _JOB_MUTATION_LOCK:
             record = self.load(job_id)
             for page in record.pages:
                 if page.index == index:
+                    if expected_done is not None:
+                        if page.done != expected_done:
+                            raise PageEditConflictError("OCR changed this page. Reload Review before editing it again.")
+                        if not page.done and record.status in ("pending", "running"):
+                            raise PageEditConflictError("Stop OCR or wait for this page to finish before editing.")
+                        if page.markdown != expected_text:
+                            if page.markdown == markdown:
+                                return record
+                            raise PageEditConflictError("Saved text changed. Reload Review before editing it again.")
                     page.markdown = markdown
                     page.done = done or page.done
                     self._write(record)

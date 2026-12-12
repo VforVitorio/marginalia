@@ -4,24 +4,27 @@
  * Connects to GET /api/jobs/{id}/stream and dispatches typed events.
  * The caller provides callbacks; this module owns the EventSource lifetime.
  *
- * Event shapes from the backend:
- *   { type: "page_started", index: number }
- *   { type: "page_delta",   index: number, text: string }
- *   { type: "page_done",    index: number }
- *   { type: "job_done" }
- *   { type: "error",        message: string }
+ * The stream sends a page snapshot before incremental OCR events.
  */
 
+export interface StreamPage {
+  index: number;
+  markdown: string;
+  done: boolean;
+  streaming: boolean;
+}
+
 export type SseEvent =
+  | { type: "job_snapshot" | "job_stopped"; pages: StreamPage[] }
   | { type: "page_started"; index: number }
   | { type: "page_delta"; index: number; text: string }
-  | { type: "page_done"; index: number }
+  | { type: "page_done"; index: number; markdown: string }
   | { type: "job_done" }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; pages: StreamPage[] };
 
 export interface SseHandlers {
   onEvent: (event: SseEvent) => void;
-  /** Called when the stream closes normally (after job_done or server close). */
+  /** Called after a terminal event closes the stream. */
   onClose?: () => void;
   /** Called on EventSource-level errors (network drop, server error). */
   onError?: (err: Event) => void;
@@ -47,7 +50,7 @@ export function connectJobStream(jobId: string, handlers: SseHandlers): () => vo
     handlers.onEvent(parsed);
 
     // Close the source after terminal events so the browser doesn't reconnect.
-    if (parsed.type === "job_done" || parsed.type === "error") {
+    if (parsed.type === "job_done" || parsed.type === "job_stopped" || parsed.type === "error") {
       source.close();
       handlers.onClose?.();
     }
@@ -58,7 +61,7 @@ export function connectJobStream(jobId: string, handlers: SseHandlers): () => vo
     source.close();
     // Only onError here — NOT onClose. A network drop is not a normal close, so
     // the caller must be able to tell "stream interrupted" from "run finished"
-    // (onClose fires solely after a terminal job_done / error frame above).
+    // (onClose fires solely after a terminal event above).
     handlers.onError?.(err);
   };
 

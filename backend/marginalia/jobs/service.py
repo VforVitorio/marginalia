@@ -42,7 +42,7 @@ def _error_message(exc: Exception) -> str:
     if isinstance(exc, httpx.ConnectError):
         return "Can't reach the OCR provider — is it running and reachable?"
     if isinstance(exc, (OCRStreamError, httpx.RemoteProtocolError)):
-        return "The OCR provider didn't finish the page. Check the provider and reopen the job to retry."
+        return "The OCR provider didn't finish the page. Check the provider, then choose Retry OCR."
     if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
         # TimeoutError also covers PAGE_TIMEOUT_S expiring (asyncio.timeout, BE-10), not just httpx's
         # own timeout classes — both mean "the provider didn't produce the page in time".
@@ -98,8 +98,9 @@ async def run_ocr(
                 async for chunk in engine.transcribe_page(image, prompt):
                     chunks.append(chunk)
                     yield {"type": "page_delta", "index": page.index, "text": chunk}
-            store.save_page_markdown(job_id, page.index, "".join(chunks), done=True)
-            yield {"type": "page_done", "index": page.index}
+            markdown = "".join(chunks)
+            store.save_page_markdown(job_id, page.index, markdown, done=True)
+            yield {"type": "page_done", "index": page.index, "markdown": markdown}
         store.set_status(job_id, "done")
         yield {"type": "job_done"}
     except Exception as exc:  # OCR calls external engines; surface a failure instead of crashing the stream

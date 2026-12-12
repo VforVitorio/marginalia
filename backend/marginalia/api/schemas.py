@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
+from marginalia.jobs.store import JobStatus
 from marginalia.structure.mapper import Strategy
 
 
@@ -112,7 +113,7 @@ class JobOut(BaseModel):
 
     job_id: str
     name: str
-    status: str
+    status: JobStatus
     pages: list[JobPageOut]
 
 
@@ -120,6 +121,8 @@ class PageEdit(BaseModel):
     """Request body for ``PUT /jobs/{id}/pages/{index}``."""
 
     markdown: str
+    expected_done: bool
+    expected_text: str
 
 
 class ExportBody(BaseModel):
