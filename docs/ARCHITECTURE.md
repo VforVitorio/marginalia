@@ -46,8 +46,9 @@ A `Protocol` with a single work method that **streams** a page's text:
 
 ```python
 class OCREngine(Protocol):
-    info: EngineInfo                       # id, display_name, kind=local|cloud, current_model
-    def models(self) -> list[str]: ...     # models available on this backend
+    info: EngineInfo  # id, display_name, kind=local|cloud, current_model
+
+    def models(self) -> list[str]: ...  # models available on this backend
     async def transcribe_page(self, image_png: bytes, prompt: str) -> AsyncIterator[str]: ...
 ```
 

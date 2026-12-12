@@ -49,7 +49,9 @@ The full tree with each module's responsibility is in [docs/ARCHITECTURE.md](doc
 
 ## 4. Git workflow
 
-- **Trunk-based**: `main` is the only long-lived branch. Feature branches (`feat/`, `fix/`, `docs/`) come off main and PR back to main. No dev branch.
+- **Integration**: `dev` is the integration branch. Each issue uses one short-lived branch from `dev` and one PR back to `dev`.
+- **Release**: after a reviewed batch lands in `dev`, open grouped PRs from `dev` to `main`. Keep `main` as the release branch for Release Please.
+- Branch names use `fix/<issue>-<slug>`, `feat/<issue>-<slug>`, `docs/<issue>-<slug>`, or `chore/<issue>-<slug>`.
 - **No squash**: release-please needs the individual commit history.
 - **Conventional Commits**: imperative, English, and **no AI attribution** (hard rule — no `Co-Authored-By`, no "Generated with").
 - CI must be green (`test` / `lint` / `typecheck` / `frontend-build`) before any merge. If CI fails on main, fix it; never `enforce_admins`.
