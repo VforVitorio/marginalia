@@ -8,7 +8,7 @@
  * Theme is managed by ThemeToggle (persisted to localStorage).
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import gsap from "gsap";
 
 import {
@@ -27,8 +27,9 @@ import { ThemeToggle } from "./components/ThemeToggle";
 import { OnboardingModal } from "./components/OnboardingModal";
 
 import { Import } from "./steps/Import";
-import { Review } from "./steps/Review";
-import { Export } from "./steps/Export";
+
+const Review = lazy(() => import("./steps/Review").then(({ Review }) => ({ default: Review })));
+const Export = lazy(() => import("./steps/Export").then(({ Export }) => ({ default: Export })));
 
 // ── Flow state machine ────────────────────────────────────────────────────────
 
@@ -309,29 +310,37 @@ export default function App() {
               <Import onJobCreated={handleJobCreated} />
             )}
 
-            {step === "review" && activeJob && (
-              <Review
-                jobId={activeJob.jobId}
-                jobName={activeJob.name}
-                pageCount={activeJob.pageCount}
-                onExport={handleGoExport}
-                onExportReadyChange={handleExportReadyChange}
-                onPendingWorkChange={handlePendingWorkChange}
-                onBack={handleBackToImport}
-                onForget={handleForget}
-              />
-            )}
+            <Suspense
+              fallback={
+                <p role="status" className="text-sm text-secondary">
+                  Loading {step === "review" ? "Review" : "Export"}…
+                </p>
+              }
+            >
+              {step === "review" && activeJob && (
+                <Review
+                  jobId={activeJob.jobId}
+                  jobName={activeJob.name}
+                  pageCount={activeJob.pageCount}
+                  onExport={handleGoExport}
+                  onExportReadyChange={handleExportReadyChange}
+                  onPendingWorkChange={handlePendingWorkChange}
+                  onBack={handleBackToImport}
+                  onForget={handleForget}
+                />
+              )}
 
-            {step === "export" && activeJob && (
-              <Export
-                jobId={activeJob.jobId}
-                jobName={activeJob.name}
-                settings={settings}
-                onBack={handleBackToReview}
-                onDone={handleDone}
-                onSettingsChange={setSettings}
-              />
-            )}
+              {step === "export" && activeJob && (
+                <Export
+                  jobId={activeJob.jobId}
+                  jobName={activeJob.name}
+                  settings={settings}
+                  onBack={handleBackToReview}
+                  onDone={handleDone}
+                  onSettingsChange={setSettings}
+                />
+              )}
+            </Suspense>
           </div>
         </main>
 
