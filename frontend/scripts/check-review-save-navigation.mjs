@@ -67,7 +67,7 @@ try {
   const stopped = await page.request.post(`${jobUrl}/stop`);
   assert.ok(stopped.ok(), await stopped.text());
   assert.equal((await stopped.json()).status, "stopped");
-  const seed = await page.request.put(pageUrl, { data: { markdown: originalMarkdown } });
+  const seed = await page.request.put(pageUrl, { data: { markdown: originalMarkdown, expected_done: false } });
   assert.ok(seed.ok(), await seed.text());
 
   await page.addInitScript((activeJob) => {
@@ -77,6 +77,9 @@ try {
   let putAttempts = 0;
   await page.route(pageUrl, async (route) => {
     if (route.request().method() !== "PUT") return route.continue();
+    const edit = route.request().postDataJSON();
+    assert.equal(edit.expected_done, false);
+    assert.equal(edit.expected_text, null);
     putAttempts += 1;
     if (putAttempts !== 1) return route.continue();
     await putGate;

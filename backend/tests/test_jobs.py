@@ -471,7 +471,9 @@ async def test_stop_waits_for_runner_and_persists_prefix_before_resuming(tmp_pat
             await asyncio.wait_for(engine.cleaning_up.wait(), timeout=2)
             assert not stop.done()
             assert store.load(record.job_id).status == "running"
-            await asyncio.to_thread(store.save_page_markdown, record.job_id, 1, "edited", manual_edit=True)
+            await asyncio.to_thread(
+                store.save_page_markdown, record.job_id, 1, "edited", expected_done=True, expected_text="Hello"
+            )
         finally:
             engine.finish_cleanup.set()
             stopped = await asyncio.wait_for(stop, timeout=2)

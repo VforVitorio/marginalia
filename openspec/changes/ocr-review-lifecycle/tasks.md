@@ -9,6 +9,7 @@
 - [x] 1.5 Restore the current job after a browser reload and offer recovery if the API cannot load it.
 - [x] 1.6 Preserve failed jobs and their saved corrections across reloads until the user explicitly retries.
 - [x] 1.7 Reject edits to incomplete pages atomically while OCR is pending or running.
+- [x] 1.8 Compare the completion flag and, for completed pages, the expected text under the store lock.
 
 ## 2. Wait for saved edits before export
 
@@ -24,5 +25,7 @@
 - [x] 3.2 Run the regression tests and exercise import, Stop, edit, and export through Vite and FastAPI.
 - [x] 3.3 Delay a save, attempt both navigation paths, return a failed PUT, and verify export contains the value acknowledged on retry.
 - [x] 3.4 Verify stale-tab editing and reload of a corrected failed job through the API and browser.
+- [x] 3.5 Hold an incomplete page edit until OCR completes and verify the API rejects it and exports the OCR text.
+- [x] 3.6 Verify a stale completed-page edit cannot overwrite a correction acknowledged in another tab.
 
 Issue #203 supplies store mutation safety. Verify concurrent job writes with that change in place.

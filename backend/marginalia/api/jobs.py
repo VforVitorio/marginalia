@@ -112,7 +112,9 @@ def edit_page(
 ) -> JobPageOut:
     _load_or_404(store, job_id)
     try:
-        record = store.save_page_markdown(job_id, index, body.markdown, manual_edit=True)
+        record = store.save_page_markdown(
+            job_id, index, body.markdown, expected_done=body.expected_done, expected_text=body.expected_text
+        )
     except PageEditConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from None
     except ValueError:

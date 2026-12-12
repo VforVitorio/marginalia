@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 import pymupdf
 from fastapi.testclient import TestClient
+from starlette.types import Receive, Scope, Send
 
 from marginalia.api.deps import get_active_engine
 from marginalia.api.main import app
@@ -56,7 +57,8 @@ def test_full_api_flow(tmp_path, monkeypatch) -> None:
     assert image.content.startswith(b"\x89PNG")
 
     assert '"type": "job_done"' in client.get(f"/api/jobs/{job_id}/stream").text
-    client.put(f"/api/jobs/{job_id}/pages/1", json={"markdown": "# Edited"})
+    edit = {"markdown": "# Edited", "expected_done": True, "expected_text": "transcribed"}
+    assert client.put(f"/api/jobs/{job_id}/pages/1", json=edit).status_code == 200
     assert client.get(f"/api/jobs/{job_id}").json()["pages"][0]["markdown"] == "# Edited"
 
     written = client.post(f"/api/jobs/{job_id}/export", json={"vault_path": vault, "strategies": ["mirror"]}).json()[
@@ -126,7 +128,9 @@ def test_separate_scanned_job_exports_preserve_both_transcripts_and_the_index(tm
         stopped = client.post(f"/api/jobs/{job_id}/stop")
         assert stopped.status_code == 200
         assert stopped.json()["status"] == "stopped"
-        edited = client.put(f"/api/jobs/{job_id}/pages/1", json={"markdown": f"Transcript of {name}"})
+        edited = client.put(
+            f"/api/jobs/{job_id}/pages/1", json={"markdown": f"Transcript of {name}", "expected_done": False}
+        )
         assert edited.status_code == 200
         exported = client.post(
             f"/api/jobs/{job_id}/export",
@@ -156,7 +160,9 @@ def test_export_returns_conflict_for_existing_vault_note(tmp_path, monkeypatch) 
     job_id = created.json()["job_id"]
     stopped = client.post(f"/api/jobs/{job_id}/stop")
     assert stopped.status_code == 200
-    edited = client.put(f"/api/jobs/{job_id}/pages/1", json={"markdown": "Transcript to preserve"})
+    edited = client.put(
+        f"/api/jobs/{job_id}/pages/1", json={"markdown": "Transcript to preserve", "expected_done": False}
+    )
     assert edited.status_code == 200
 
     response = client.post(
@@ -422,7 +428,7 @@ async def test_running_export_is_rejected_and_confirmed_stop_exports_saved_prefi
         stale_state = (await stale_tab.get(job_url)).json()
         assert stale_state["status"] == "stopped"
         assert stale_state["pages"][0]["done"] is False
-        edit = {"markdown": "stale tab edit"}
+        edit = {"markdown": "stale tab edit", "expected_done": False}
         resumed = await client.post(f"{job_url}/resume")
         assert resumed.json()["status"] == "pending"
         assert (await stale_tab.put(f"{job_url}/pages/1", json=edit)).status_code == 409
@@ -467,7 +473,8 @@ async def test_failed_job_keeps_saved_correction_until_explicit_retry(tmp_path, 
         assert engine.calls == 1
 
         correction = "saved correction after failure"
-        assert (await client.put(f"{job_url}/pages/1", json={"markdown": correction})).status_code == 200
+        edited = await client.put(f"{job_url}/pages/1", json={"markdown": correction, "expected_done": False})
+        assert edited.status_code == 200
         observer = await client.get(f"{job_url}/stream")
         assert correction in observer.text
         assert '"type": "page_started"' not in observer.text
@@ -478,3 +485,77 @@ async def test_failed_job_keeps_saved_correction_until_explicit_retry(tmp_path, 
         retried = await client.get(f"{job_url}/stream")
         assert '"type": "job_done"' in retried.text
         assert engine.calls == 2
+
+
+async def test_edit_started_on_incomplete_page_conflicts_if_ocr_finishes_before_put(tmp_path, monkeypatch) -> None:
+    put_arrived = asyncio.Event()
+    release_put = asyncio.Event()
+
+    async def hold_put(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["method"] == "PUT":
+            put_arrived.set()
+            await release_put.wait()
+        await app(scope, receive, send)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(app.dependency_overrides, get_active_engine, _FakeEngine)
+    async with (
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as ocr_tab,
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=hold_put), base_url="http://test") as editing_tab,
+    ):
+        created = await ocr_tab.post("/api/jobs", files={"file": ("note.pdf", _one_page_pdf(), "application/pdf")})
+        job_url = f"/api/jobs/{created.json()['job_id']}"
+        assert (await ocr_tab.post(f"{job_url}/stop")).json()["status"] == "stopped"
+        draft = (await editing_tab.get(job_url)).json()["pages"][0]
+        assert draft["done"] is False
+        pending_edit = asyncio.create_task(
+            editing_tab.put(
+                f"{job_url}/pages/1", json={"markdown": "stale manual draft", "expected_done": draft["done"]}
+            )
+        )
+
+        try:
+            await asyncio.wait_for(put_arrived.wait(), timeout=3)
+            assert (await ocr_tab.post(f"{job_url}/resume")).json()["status"] == "pending"
+            assert '"type": "job_done"' in (await ocr_tab.get(f"{job_url}/stream")).text
+        finally:
+            release_put.set()
+            rejected_edit = await asyncio.wait_for(pending_edit, timeout=3)
+
+        assert rejected_edit.status_code == 409
+        assert "OCR changed this page" in rejected_edit.json()["detail"]
+        completed = (await ocr_tab.get(job_url)).json()["pages"][0]
+        assert (completed["done"], completed["markdown"]) == (True, "transcribed")
+
+        export_body = {"vault_path": str(tmp_path / "vault"), "strategies": ["mirror"]}
+        exported = await ocr_tab.post(f"{job_url}/export", json=export_body)
+        assert exported.status_code == 200
+        note = Path(exported.json()["written"][0]).read_text(encoding="utf-8")
+        assert "transcribed" in note
+        assert "stale manual draft" not in note
+
+
+async def test_second_edit_from_same_completed_snapshot_is_rejected(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(app.dependency_overrides, get_active_engine, _FakeEngine)
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        httpx.AsyncClient(transport=transport, base_url="http://test") as first_tab,
+        httpx.AsyncClient(transport=transport, base_url="http://test") as second_tab,
+    ):
+        created = await first_tab.post("/api/jobs", files={"file": ("note.pdf", _one_page_pdf(), "application/pdf")})
+        job_url = f"/api/jobs/{created.json()['job_id']}"
+        page_url = f"{job_url}/pages/1"
+        assert '"type": "job_done"' in (await first_tab.get(f"{job_url}/stream")).text
+        first_snapshot = (await first_tab.get(job_url)).json()["pages"][0]
+        second_snapshot = (await second_tab.get(job_url)).json()["pages"][0]
+        assert first_snapshot == second_snapshot
+        expected = {"expected_done": first_snapshot["done"], "expected_text": first_snapshot["markdown"]}
+
+        first = await first_tab.put(page_url, json={"markdown": "First correction", **expected})
+        assert first.status_code == 200
+        repeat = await first_tab.put(page_url, json={"markdown": "First correction", **expected})
+        assert repeat.status_code == 200
+        stale = await second_tab.put(page_url, json={"markdown": "Second correction", **expected})
+        assert stale.status_code == 409
+        assert (await first_tab.get(job_url)).json()["pages"][0]["markdown"] == "First correction"

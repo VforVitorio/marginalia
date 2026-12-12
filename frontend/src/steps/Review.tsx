@@ -30,7 +30,17 @@ interface ReviewProps {
   onForget: () => void;
 }
 
-type SaveStatus = { type: "saving" } | { type: "error"; message: string };
+interface PageEditBase {
+  expectedDone: boolean;
+  expectedText: string | null;
+}
+
+interface PageEdit {
+  markdown: string;
+  base: PageEditBase;
+}
+
+type SaveStatus = { type: "saving" } | { type: "error"; message: string; edit: PageEdit };
 
 function savedPages(pages: PageState[]): StreamPage[] {
   return pages.map(({ index, markdown, done }) => ({ index, markdown, done, streaming: false }));
@@ -59,9 +69,10 @@ export function Review({
 
   const streamClosed = useRef(false);
   const editedPages = useRef(new Set<number>());
+  const editBases = useRef(new Map<number, PageEditBase>());
   const [pageSaves, setPageSaves] = useState(() => new Map<number, SaveStatus>());
   const saveTimers = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
-  const pendingSaves = useRef<Map<number, string>>(new Map());
+  const pendingSaves = useRef(new Map<number, PageEdit>());
   const saveRequests = useRef(new Map<number, Promise<void>>());
 
   // ── Initial state fetch ──────────────────────────────────────────────────
@@ -129,7 +140,10 @@ export function Review({
     (event: Extract<SseEvent, { pages: StreamPage[] }>) => {
       flushDeltaBufferNow();
       for (const page of event.pages) {
-        if (page.streaming) editedPages.current.delete(page.index);
+        if (page.streaming) {
+          editedPages.current.delete(page.index);
+          editBases.current.delete(page.index);
+        }
       }
       const edits = new Set(editedPages.current);
       setPages((prev) => applyPageEvent(prev, event, edits));
@@ -150,6 +164,7 @@ export function Review({
       } else if (event.type === "page_started") {
         flushDeltaBufferNow();
         editedPages.current.delete(event.index);
+        editBases.current.delete(event.index);
         // Mark the page streaming, but do NOT move the user's view — auto-jumping
         // pages mid-OCR (or while they're editing) is disorienting. They navigate
         // via the tab bar; the dots there show which pages are done.
@@ -221,7 +236,10 @@ export function Review({
 
   const restartOcr = () => {
     for (const page of pages) {
-      if (!page.done) editedPages.current.delete(page.index);
+      if (!page.done) {
+        editedPages.current.delete(page.index);
+        editBases.current.delete(page.index);
+      }
     }
     reconnect();
   };
@@ -250,8 +268,8 @@ export function Review({
 
   const savePage = useCallback(
     (pageIndex: number) => {
-      const markdown = pendingSaves.current.get(pageIndex);
-      if (markdown === undefined) return;
+      const edit = pendingSaves.current.get(pageIndex);
+      if (!edit) return;
       pendingSaves.current.delete(pageIndex);
       saveTimers.current.delete(pageIndex);
 
@@ -260,9 +278,11 @@ export function Review({
       const request: Promise<void> = previous.then(async () => {
         let failure: SaveStatus | undefined;
         try {
-          await updatePageMarkdown(jobId, pageIndex, markdown);
+          await updatePageMarkdown(jobId, pageIndex, edit.markdown, edit.base.expectedDone, edit.base.expectedText);
+          // A queued edit in this Review session can build on its acknowledged predecessor.
+          if (edit.base.expectedDone) edit.base.expectedText = edit.markdown;
         } catch (err) {
-          failure = { type: "error", message: err instanceof Error ? err.message : "Save failed." };
+          failure = { type: "error", message: err instanceof Error ? err.message : "Save failed.", edit };
         }
         if (saveRequests.current.get(pageIndex) !== request) return;
         saveRequests.current.delete(pageIndex);
@@ -280,11 +300,11 @@ export function Review({
   );
 
   const scheduleSave = useCallback(
-    (pageIndex: number, markdown: string) => {
+    (pageIndex: number, edit: PageEdit) => {
       setPageSaves((prev) => new Map(prev).set(pageIndex, { type: "saving" }));
       const existing = saveTimers.current.get(pageIndex);
       if (existing !== undefined) clearTimeout(existing);
-      pendingSaves.current.set(pageIndex, markdown);
+      pendingSaves.current.set(pageIndex, edit);
       const timer = setTimeout(() => savePage(pageIndex), 800);
       saveTimers.current.set(pageIndex, timer);
     },
@@ -292,12 +312,17 @@ export function Review({
   );
 
   const handleMarkdownChange = useCallback(
-    (pageIndex: number, value: string) => {
-      editedPages.current.add(pageIndex);
+    (page: StreamPage, markdown: string) => {
+      let base = editBases.current.get(page.index);
+      if (!base || base.expectedDone !== page.done) {
+        base = { expectedDone: page.done, expectedText: page.done ? page.markdown : null };
+        editBases.current.set(page.index, base);
+      }
+      editedPages.current.add(page.index);
       setPages((prev) =>
-        prev.map((p) => (p.index === pageIndex ? { ...p, markdown: value } : p)),
+        prev.map((item) => (item.index === page.index ? { ...item, markdown } : item)),
       );
-      scheduleSave(pageIndex, value);
+      scheduleSave(page.index, { markdown, base });
     },
     [scheduleSave],
   );
@@ -312,9 +337,9 @@ export function Review({
   // switches pages — not on every render triggered by streaming elsewhere.
   const handleActiveMarkdownChange = useCallback(
     (value: string) => {
-      if (activeEditable) handleMarkdownChange(activePage, value);
+      if (activeEditable && active) handleMarkdownChange(active, value);
     },
-    [activeEditable, activePage, handleMarkdownChange],
+    [active, activeEditable, handleMarkdownChange],
   );
 
   // On unmount, flush any debounced-but-unsaved edit before clearing its timer.
@@ -469,12 +494,10 @@ export function Review({
       )}
       {Array.from(pageSaves, ([index, save]) => {
         if (save.type !== "error") return null;
-        const page = pages.find((candidate) => candidate.index === index);
-        if (!page) return null;
         return (
           <div className="flex items-center justify-between gap-3" key={index} role="alert">
             <p className="text-sm text-secondary">Couldn't save page {index}. {save.message}</p>
-            <button className="btn-secondary" onClick={() => scheduleSave(index, page.markdown)}>
+            <button className="btn-secondary" onClick={() => scheduleSave(index, save.edit)}>
               Retry save
             </button>
           </div>

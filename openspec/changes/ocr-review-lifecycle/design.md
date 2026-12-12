@@ -18,7 +18,7 @@ The job persists the `stopped` status. Reloading Review restores the saved text 
 
 Review keeps unfinished pages read-only while OCR runs or the connection is lost. Completed pages remain editable. After Stop, the user can edit and save the persisted prefix. A provider error unlocks the editor and retains the visible text for review or retry. The error status survives reload and a new stream can only restart OCR after the explicit Resume API request.
 
-The page edit API checks the job status and page completion under the same store lock as the write. It rejects edits to incomplete pages while the job is pending or running, including writes from a tab that still shows a stopped job. Internal OCR progress writes still use the same lock without the manual edit restriction. Issue #203 supplies the shared lock and atomic-write safeguards.
+Review sends the page's completion flag from when the edit was made, including on retries. For a completed page it also sends the text the edit started from. The edit API checks these expectations under the same lock as the write, so a delayed request cannot replace text saved by OCR or a second tab. A subsequent edit from the same Review session uses the last acknowledged text. Repeating a completed-page edit succeeds if that text is already saved. The API also rejects edits to incomplete pages while the job is pending or running. Issue #203 supplies the shared lock and atomic-write safeguards.
 
 ## Export
 

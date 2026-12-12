@@ -85,6 +85,18 @@ Review SHALL keep completed pages editable. It SHALL keep unfinished pages read-
 - **THEN** the API returns HTTP 409 while OCR is pending or running
 - **AND** the stale edit leaves the saved transcription intact
 
+#### Scenario: OCR finishes before a delayed edit arrives
+
+- **WHEN** an edit made against an incomplete page arrives after OCR has marked the page complete
+- **THEN** the API compares the expected completion flag with the stored flag and returns HTTP 409
+- **AND** Review keeps the unacknowledged draft and the export contains the completed OCR text
+
+#### Scenario: Two tabs edit the same completed transcript
+
+- **WHEN** a completed page changes before an edit based on its old text reaches the API
+- **THEN** the API compares the expected text with the stored text and returns HTTP 409
+- **AND** Review retains the draft and the page retains its acknowledged text
+
 ### Requirement: Export persisted transcription
 
 Review SHALL allow export only after OCR completes or Stop is confirmed, and only after all edits have been saved successfully. It SHALL label the action as partial when a stopped job contains a completed page or saved partial text. The Export button and the step indicator SHALL enforce the same readiness rule. The export API SHALL accept completed jobs and stopped jobs with saved transcription.

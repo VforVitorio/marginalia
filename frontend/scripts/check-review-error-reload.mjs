@@ -14,6 +14,7 @@ const correction = "Saved correction after the provider failed.";
 let markdown = "Incomplete transcript.";
 let resumeCalls = 0;
 let streamCalls = 0;
+const receivedEdits = [];
 
 const browser = await chromium.launch();
 try {
@@ -35,7 +36,9 @@ try {
   );
   await page.route(`${pageUrl}/image`, (route) => route.fulfill({ status: 204 }));
   await page.route(pageUrl, (route) => {
-    markdown = route.request().postDataJSON().markdown;
+    const edit = route.request().postDataJSON();
+    receivedEdits.push(edit);
+    markdown = edit.markdown;
     return route.fulfill({ json: { index: 1, markdown, done: false } });
   });
   await page.route(`${jobUrl}/resume`, (route) => {
@@ -62,6 +65,7 @@ try {
   await page.getByRole("button", { name: "Edit transcript" }).click();
   await page.getByRole("textbox", { name: "Markdown editor" }).fill(correction);
   await expect.poll(() => markdown).toBe(correction);
+  assert.deepEqual(receivedEdits[0], { markdown: correction, expected_done: false, expected_text: null });
   await expect(retryOcr).toBeEnabled();
 
   await page.reload({ waitUntil: "domcontentloaded" });
@@ -74,7 +78,20 @@ try {
   await expect(page.getByText("Fresh OCR after Retry.", { exact: true })).toBeVisible();
   assert.equal(resumeCalls, 1);
   assert.equal(streamCalls, 1);
-  console.log("Reload preserved the correction and OCR restarted only after Retry OCR.");
+
+  await page.getByRole("button", { name: "Edit transcript" }).click();
+  const editor = page.getByRole("textbox", { name: "Markdown editor" });
+  const exportButton = page.getByRole("button", { name: "Export →", exact: true });
+  await editor.fill("First reviewed version.");
+  await expect.poll(() => markdown).toBe("First reviewed version.");
+  await expect(exportButton).toBeEnabled();
+  await editor.fill("Second reviewed version.");
+  await expect.poll(() => markdown).toBe("Second reviewed version.");
+  assert.deepEqual(receivedEdits.slice(1), [
+    { markdown: "First reviewed version.", expected_done: true, expected_text: "Fresh OCR after Retry." },
+    { markdown: "Second reviewed version.", expected_done: true, expected_text: "First reviewed version." },
+  ]);
+  console.log("Reload preserved the correction, and completed edits sent the last acknowledged text.");
 } finally {
   await browser.close();
 }

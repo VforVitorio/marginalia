@@ -121,6 +121,8 @@ class PageEdit(BaseModel):
     """Request body for ``PUT /jobs/{id}/pages/{index}``."""
 
     markdown: str
+    expected_done: bool
+    expected_text: str | None = None
 
 
 class ExportBody(BaseModel):
