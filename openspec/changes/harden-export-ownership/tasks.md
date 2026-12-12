@@ -11,4 +11,4 @@
 
 ## 3. Verification
 
-- [x] 3.1 Run the export and API regression tests through their normal entry points.
+- [x] 3.1 Run the export and API regressions, including destination conflicts for stopped jobs with a saved transcription.

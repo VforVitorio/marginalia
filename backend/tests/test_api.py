@@ -37,6 +37,22 @@ def _one_page_pdf() -> bytes:
     return data
 
 
+def _create_stopped_lecture(client: TestClient, markdown: str) -> str:
+    created = client.post("/api/jobs", files={"file": ("lecture.pdf", _one_page_pdf(), "application/pdf")})
+    assert created.status_code == 200
+    job_id = created.json()["job_id"]
+    stopped = client.post(f"/api/jobs/{job_id}/stop")
+    assert stopped.status_code == 200
+    assert stopped.json()["status"] == "stopped"
+    saved = client.put(
+        f"/api/jobs/{job_id}/pages/1",
+        json={"markdown": markdown, "expected_done": False, "expected_text": ""},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["markdown"] == markdown
+    return job_id
+
+
 def test_full_api_flow(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)  # isolate data/ and providers.toml under tmp
     monkeypatch.setitem(app.dependency_overrides, get_active_engine, _FakeEngine)
@@ -167,16 +183,7 @@ def test_export_returns_conflict_for_existing_vault_note(tmp_path, monkeypatch, 
     folder.mkdir(parents=True)
     note = folder / "lecture.md"
     note.write_bytes(existing)
-    created = client.post("/api/jobs", files={"file": ("lecture.pdf", _one_page_pdf(), "application/pdf")})
-    assert created.status_code == 200
-    job_id = created.json()["job_id"]
-    stopped = client.post(f"/api/jobs/{job_id}/stop")
-    assert stopped.status_code == 200
-    edited = client.put(
-        f"/api/jobs/{job_id}/pages/1",
-        json={"markdown": "Transcript to preserve", "expected_done": False, "expected_text": ""},
-    )
-    assert edited.status_code == 200
+    job_id = _create_stopped_lecture(client, "Transcript to preserve")
 
     response = client.post(
         f"/api/jobs/{job_id}/export",
@@ -196,10 +203,7 @@ def test_reexport_preserves_transcript_edited_in_vault(tmp_path, monkeypatch) ->
     folder = vault / "Math"
     note = folder / "lecture.md"
     index = folder / "Math.md"
-    created = client.post("/api/jobs", files={"file": ("lecture.pdf", _one_page_pdf(), "application/pdf")})
-    assert created.status_code == 200
-    job_id = created.json()["job_id"]
-    assert client.put(f"/api/jobs/{job_id}/pages/1", json={"markdown": "original transcript"}).status_code == 200
+    job_id = _create_stopped_lecture(client, "original transcript")
     url = f"/api/jobs/{job_id}/export"
     payload = {"vault_path": str(vault), "strategies": ["wikilinks"], "target_dir": "Math"}
 
@@ -224,8 +228,11 @@ def test_reexport_preserves_transcript_edited_in_vault(tmp_path, monkeypatch) ->
     assert index.read_bytes() == index_bytes
 
 
-@pytest.mark.parametrize("blocked", ["lecture.md", "Math", "Math.md"])
-def test_export_returns_conflict_for_circular_symlinks(tmp_path, monkeypatch, blocked: str) -> None:
+@pytest.mark.parametrize(
+    ("blocked", "destination"),
+    [("lecture.md", "Math/lecture.md"), ("Math", "Math/lecture.md"), ("Math.md", "Math/Math.md")],
+)
+def test_export_returns_conflict_for_circular_symlinks(tmp_path, monkeypatch, blocked: str, destination: str) -> None:
     monkeypatch.chdir(tmp_path)
     client = TestClient(app)
     vault = tmp_path / "vault"
@@ -246,9 +253,7 @@ def test_export_returns_conflict_for_circular_symlinks(tmp_path, monkeypatch, bl
     fallback = folder / "Math (index).md"
     if blocked == "Math.md":
         fallback.write_bytes(b"# A user note\n")
-    created = client.post("/api/jobs", files={"file": ("lecture.pdf", _one_page_pdf(), "application/pdf")})
-    assert created.status_code == 200
-    job_id = created.json()["job_id"]
+    job_id = _create_stopped_lecture(client, "Saved transcript")
 
     response = client.post(
         f"/api/jobs/{job_id}/export",
@@ -256,7 +261,7 @@ def test_export_returns_conflict_for_circular_symlinks(tmp_path, monkeypatch, bl
     )
 
     assert response.status_code == 409
-    assert blocked in response.json()["detail"]
+    assert destination in response.json()["detail"]
     assert link.is_symlink()
     if blocked == "Math.md":
         assert fallback.read_bytes() == b"# A user note\n"
