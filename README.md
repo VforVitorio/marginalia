@@ -104,7 +104,7 @@ Edit, restart the backend, done.
 
 **Complete and hardened.** The whole flow — import → OCR (local or cloud) → side-by-side review → export to Obsidian — works end-to-end (that's the demo above), with a one-command install and a live [website](https://vforvitorio.github.io/marginalia/).
 
-Past the MVP, it's been through a full code-audit remediation: data-safe autosave, OCR that runs in a decoupled background task (survives disconnects, multiple tabs tail one run, resumes from disk), honest provider/model status, atomic writes, and a backend + frontend test suite that runs in CI on every PR. Architecture and conventions live in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [CLAUDE.md](CLAUDE.md).
+Past the MVP, it's been through a full code-audit remediation: data-safe autosave, OCR that runs in a decoupled background task (survives disconnects, multiple tabs tail one run, resumes from disk), honest provider/model status, atomic writes, and a backend + frontend test suite that runs in CI on every PR. Architecture and conventions live in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [AGENTS.md](AGENTS.md).
 
 ## Roadmap (later, maybe)
 
@@ -129,7 +129,7 @@ Past the MVP, it's been through a full code-audit remediation: data-safe autosav
 
 ## Contributing
 
-PRs welcome, Scribe-only. Issues about other devices will be closed — not out of spite, just scope. Fork, branch, follow the conventions in [CLAUDE.md](CLAUDE.md), open a PR. CI (`test` / `lint` / `typecheck` / `frontend-build`) must be green.
+PRs welcome, Scribe-only. Issues about other devices will be closed — not out of spite, just scope. Fork, branch, follow the conventions in [AGENTS.md](AGENTS.md), open a PR. CI (`test` / `lint` / `typecheck` / `frontend-build`) must be green.
 
 ## Trademarks
 

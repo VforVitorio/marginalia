@@ -29,9 +29,9 @@ throws away progress data the backend already streams (§5)**. The prior audit's
 "performance" as the weak dimension is confirmed, but the streaming re-render issue turns out
 to be the *third* most important finding — two data-loss paths in Review rank above it.
 
-Contract verification against CLAUDE.md §6:
+Contract verification against AGENTS.md section 6:
 
-| Claim (CLAUDE.md) | Verified | Where |
+| Claim (AGENTS.md) | Verified | Where |
 |---|---|---|
 | Dev: Vite :5173 proxies `/api` → :8000 | ✅ | vite.config.ts:7-13 |
 | Errors are `{ detail }` + status | ✅ both sides | client.ts:134-143 ↔ jobs.py:58,83,96 |
@@ -238,7 +238,7 @@ P2 = hygiene that will bite · P3 = polish. Effort: S < ½ day · M = 1–2 days
 | FE-16 | LoadPanel copy contradicts backend auto-start; no spinner during ~2 min load | P2 | S | ProviderPicker.tsx:250-254 vs providers.py:146-149 | Model UX |
 | FE-17 | Theme applied post-paint (FOUC) + duplicated init logic | P2 | S | App.tsx:75-80, ThemeToggle.tsx:9-25, index.html | — |
 | FE-18 | OnboardingModal ignores `prefers-reduced-motion` | P2 | S | OnboardingModal.tsx:310-324, 386-399 | — |
-| AR-03 | Hand-maintained contract types; camelCase rule contradicted | P2 | S | client.ts:13-98, CLAUDE.md §6 | All features touching the API |
+| AR-03 | Hand-maintained contract types; camelCase rule contradicted | P2 | S | client.ts:13-98, AGENTS.md section 6 | All features touching the API |
 | AR-04 | `/providers/status` probes are serial + blocking (up to ~4 s × N) | P2 | M (backend) | providers.py:75-81, models_admin.py:18 | Model UX responsiveness |
 | AR-05 | Server-state strategy: lift-to-App now vs TanStack Query later | P2 | S→M | App.tsx:60-62 | Batch, search, Drive |
 | FE-19 | Drag-flicker on drop-zone child hover | P3 | S | Import.tsx:175-176 | — |
@@ -568,7 +568,7 @@ FE-05 (memo boundary + rAF buffer, profiler before/after) → FE-09 (persist vau
 FE-14 (extract `handleSseEvent` into a pure `applySseEvent(pages, event)` reducer; vitest for
 reducer + client error mapping + save debounce; wire `npm test` into CI — closes roadmap #9's
 unit half) → AR-03 (either adopt `openapi-typescript` generation from FastAPI's
-`/openapi.json`, or amend CLAUDE.md §6 to bless snake_case at the API boundary — pick one,
+`/openapi.json`, or amend AGENTS.md section 6 to bless snake_case at the API boundary — pick one,
 the current state contradicts the written rule) → FE-18, FE-19, FE-22, FE-23. Then the
 future-features track opens: 6.2 (strategies) as a quick win, 6.1 (batch) with AR-01's
 start/stream split as its first PR.
@@ -603,7 +603,7 @@ start/stream split as its first PR.
    persistent job-list sidebar? The first preserves the current shell (my recommendation);
    the second is a bigger redesign.
 3. **AR-03 direction:** generate types from OpenAPI (one `npm run gen:api` script, drift
-   impossible) or just amend CLAUDE.md to bless snake_case at the boundary? Both are honest;
+   impossible) or just amend AGENTS.md to bless snake_case at the boundary? Both are honest;
    generation pays more once batch/search/templates grow the contract.
 4. **Provider status freshness:** is refetch-on-popover-open enough, or do you want the dot
    in the *closed* header button to be live too (requires background polling)?

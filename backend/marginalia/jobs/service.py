@@ -62,7 +62,7 @@ async def run_ocr(
 ) -> AsyncGenerator[dict, None]:
     """Transcribe every page of a job, persisting each page as it completes and yielding events.
 
-    Event shapes (see CLAUDE.md §6): ``page_started`` / ``page_delta`` / ``page_done`` / ``job_done`` /
+    Event shapes (see AGENTS.md section 6): ``page_started`` / ``page_delta`` / ``page_done`` / ``job_done`` /
     ``error``. Each page is saved on completion, so a dropped stream can resume from disk.
 
     Before touching any page, a lightweight preflight (BE-15) calls ``engine.models()`` — off the
