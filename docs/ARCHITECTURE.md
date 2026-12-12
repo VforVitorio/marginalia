@@ -77,12 +77,12 @@ A pure function `(notebooks, strategies, vault_root) -> list[ExportedNote]`. Str
 in the MVP `mirror` (always) + `wikilinks` (toggle):
 
 - **`mirror`**: writes one transcript per notebook at `vault / <source relative path> / <notebook>.md`.
-  The source header and ownership comment identify the transcript. A legacy transcript has the source
-  header and a generated `## Page N` section for each page.
+  The exporter checks the source header and a SHA-256 fingerprint before replacing a transcript.
+  An edited transcript or a legacy export without a fingerprint causes a conflict and stays in place.
 - **`wikilinks`**: creates an index in each non-root folder with links to its child indexes and notebooks.
   The exporter prefers `<folder>.md` and uses `<folder> (index).md` when the preferred path is occupied.
-  Later exports reuse the marked index and add links to its managed block. Transcripts, examples in
-  fenced code, and unmarked notes stay in place. Symbolic links at either filename count as occupied.
+  Later exports reuse the marked index and add links to its managed block. Marker text inside a
+  transcript, fenced code, or an HTML `<pre>` block is ignored. Symbolic links at either filename count as occupied.
   Export reports a conflict before writing if a transcript destination is blocked or neither index
   path can be used.
 

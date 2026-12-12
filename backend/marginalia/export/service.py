@@ -7,7 +7,9 @@ The only place in the export path that touches the filesystem and the templates 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from stat import S_IMODE, S_ISREG
 from tempfile import NamedTemporaryFile
@@ -22,12 +24,16 @@ _TEMPLATES_DIR = Path(__file__).parent / "templates"
 _INDEX_BEGIN = "<!-- marginalia:folder-index -->"
 _INDEX_END = "<!-- /marginalia:folder-index -->"
 _INDEX_BLOCK = re.compile(
-    rf"^{_INDEX_BEGIN}(?P<newline>\r?\n)(?P<links>(?:- \[\[[^\r\n]*\]\]\r?\n)*)^{_INDEX_END}(?=\r?$)",
+    rf"^(?:\A\ufeff)?{_INDEX_BEGIN}(?P<newline>\r?\n)"
+    rf"(?P<links>(?:- \[\[[^\r\n]*\]\]\r?\n)*)^{_INDEX_END}(?=\r?$)",
     re.MULTILINE,
 )
-_TRANSCRIPT_MARKER = "<!-- marginalia:transcript -->"
-_TRANSCRIPT_HEADER = re.compile(r"\A---\nsource: (?P<source>[^\n]+)\npages: (?P<pages>0|[1-9][0-9]*)\n---\n\n")
+_TRANSCRIPT_MARKER = "<!-- marginalia:transcript sha256={} -->"
+_TRANSCRIPT_HEADER = re.compile(r"\A---\r?\nsource: (?P<source>[^\r\n]+)\r?\npages: [0-9]+\r?\n---\r?\n\r?\n")
+_TRANSCRIPT_DIGEST = re.compile(_TRANSCRIPT_MARKER.format(r"(?P<digest>[0-9a-f]{64})") + r"(?=\r?\n)")
 _FENCE_LINE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})(?P<tail>.*)$")
+_PRE_OPEN = re.compile(r"^ {0,3}<pre(?=\s|>|$)", re.IGNORECASE)
+_PRE_CLOSE = re.compile(r"</pre\s*>", re.IGNORECASE)
 _EXPORT_LOCK = Lock()
 
 
@@ -69,7 +75,11 @@ def render_note(env: Environment, plan: NotePlan) -> str:
 
 def _render_content(env: Environment, source: NoteSource) -> str:
     template = env.get_template("note.md.j2")
-    return template.render(source=_source_label(source), pages=source.pages_markdown, marker=_TRANSCRIPT_MARKER)
+    # Hash the complete UTF-8 output with only the digest field left empty.
+    empty_marker = _TRANSCRIPT_MARKER.format("")
+    markdown = template.render(source=_source_label(source), pages=source.pages_markdown, marker=empty_marker)
+    digest = sha256(markdown.encode("utf-8")).hexdigest()
+    return markdown.replace(f"\n{empty_marker}\n", f"\n{_TRANSCRIPT_MARKER.format(digest)}\n", 1)
 
 
 def _source_label(source: NoteSource) -> str:
@@ -157,63 +167,58 @@ def _validate_parent_paths(root: Path, reserved: set[Path]) -> None:
                 raise _collision(root, dest, "requires a parent folder occupied by a file")
 
 
-def _has_legacy_pages(body: str, pages: str) -> bool:
-    first_heading = "## Page 1\n\n"
-    if pages == "0" or not body.startswith(first_heading):
-        return False
-
-    page = 1
-    position = len(first_heading)
-    while str(page) != pages:
-        page += 1
-        heading = f"\n\n## Page {page}\n\n"
-        start = body.find(heading, position)
-        if start == -1:
-            return False
-        position = start + len(heading)
-    return body.endswith("\n\n", position)
-
-
-def _owns_transcript(markdown: str, source: NoteSource) -> bool:
-    normalized = markdown.replace("\r\n", "\n")
-    header = _TRANSCRIPT_HEADER.match(normalized)
+def _is_unedited_transcript(markdown: str, source: NoteSource) -> bool:
+    header = _TRANSCRIPT_HEADER.match(markdown)
     if header is None or header["source"] != _source_label(source):
         return False
-    body = normalized[header.end() :]
-    return body.startswith(f"{_TRANSCRIPT_MARKER}\n") or _has_legacy_pages(body, header["pages"])
+    fingerprint = _TRANSCRIPT_DIGEST.match(markdown, header.end())
+    if fingerprint is None:
+        return False
+    start, end = fingerprint.span("digest")
+    unsigned = markdown[:start] + markdown[end:]
+    return sha256(unsigned.encode("utf-8")).hexdigest() == fingerprint["digest"]
 
 
 def _prepare_notebook(root: Path, dest: Path, source: NoteSource, env: Environment) -> _Write:
     previous = _read_markdown(dest)
-    if _occupied(dest) and (previous is None or not _owns_transcript(previous, source)):
-        raise _collision(root, dest, "is occupied by a file other than this notebook's transcript")
+    if _occupied(dest) and (previous is None or not _is_unedited_transcript(previous, source)):
+        raise _collision(root, dest, "is occupied by a file that cannot be verified as an unedited transcript")
     return _Write(dest, _render_content(env, source), previous)
 
 
-def _inside_code_fence(markdown: str) -> bool:
+def _unquoted_index_markers(markdown: str) -> Iterator[tuple[str, int]]:
     opening = ""
-    for line in markdown.splitlines():
-        match = _FENCE_LINE.match(line)
-        if match is None:
+    inside_pre = False
+    offset = 0
+    for raw_line in markdown.splitlines(keepends=True):
+        start = offset
+        offset += len(raw_line)
+        line = raw_line.rstrip("\r\n")
+        if start == 0:
+            line = line.removeprefix("\ufeff")
+
+        if inside_pre:
+            inside_pre = _PRE_CLOSE.search(line) is None
             continue
-        marker, tail = match["marker"], match["tail"]
+        fence = _FENCE_LINE.match(line)
         if opening:
-            if marker.startswith(opening) and not tail.strip():
+            if fence and fence["marker"].startswith(opening) and not fence["tail"].strip():
                 opening = ""
-        elif marker[0] == "~" or "`" not in tail:
-            opening = marker
-    return bool(opening)
+        elif fence and (fence["marker"][0] == "~" or "`" not in fence["tail"]):
+            opening = fence["marker"]
+        elif _PRE_OPEN.match(line):
+            inside_pre = _PRE_CLOSE.search(line) is None
+        elif line in (_INDEX_BEGIN, _INDEX_END):
+            yield line, start
 
 
 def _managed_index_block(markdown: str) -> re.Match[str] | None:
-    if _TRANSCRIPT_HEADER.match(markdown.replace("\r\n", "\n")) is not None:
+    if _TRANSCRIPT_HEADER.match(markdown.removeprefix("\ufeff")) is not None:
         return None
-    if markdown.count(_INDEX_BEGIN) != 1 or markdown.count(_INDEX_END) != 1:
+    markers = list(_unquoted_index_markers(markdown))
+    if len(markers) != 2 or markers[0][0] != _INDEX_BEGIN or markers[1][0] != _INDEX_END:
         return None
-    block = _INDEX_BLOCK.search(markdown)
-    if block is None or _inside_code_fence(markdown[: block.start()]):
-        return None
-    return block
+    return _INDEX_BLOCK.match(markdown, markers[0][1])
 
 
 def _select_index(root: Path, folder: PurePosixPath, reserved: set[Path]) -> _Index:

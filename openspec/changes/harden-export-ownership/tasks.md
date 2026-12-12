@@ -2,8 +2,8 @@
 
 ## 1. Ownership checks
 
-- [x] 1.1 Mark new transcripts, check generated page structure on legacy re-exports, and add regressions for both legacy and ambiguous notes.
-- [x] 1.2 Preserve literal index blocks in transcripts and fenced examples. Cover both cases in the export tests and describe index recognition in the architecture guide.
+- [x] 1.1 Store a transcript fingerprint and require an exact match before replacing an existing file. Cover initial exports, unchanged re-exports, edited files, and legacy files without fingerprints.
+- [x] 1.2 Preserve literal index blocks in transcripts, fenced code, and HTML preformatted blocks. Cover UTF-8 BOMs in the export tests and describe index recognition in the architecture guide.
 
 ## 2. Destination checks
 

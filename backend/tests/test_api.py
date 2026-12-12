@@ -155,6 +155,8 @@ def test_separate_scanned_job_exports_preserve_both_transcripts_and_the_index(tm
         b"# My own transcript\r\n",
         b"---\r\nsource: Math/lecture\r\npages: 1\r\n---\r\n\r\n",
         b"---\r\nsource: Math/lecture\r\npages: 2\r\n---\r\n\r\n## Page 1\r\n\r\nMy text\r\n\r\n",
+        b"---\nsource: Math/lecture\npages: 1\n---\n\n## Page 1\n\nLegacy transcript\n\n",
+        b"---\nsource: Math/lecture\npages: 1\n---\n\n<!-- marginalia:transcript -->\n\n## Page 1\n\nLegacy\n\n",
     ],
 )
 def test_export_returns_conflict_for_existing_vault_note(tmp_path, monkeypatch, existing: bytes) -> None:
@@ -185,6 +187,41 @@ def test_export_returns_conflict_for_existing_vault_note(tmp_path, monkeypatch, 
     assert "Math/lecture.md" in response.json()["detail"]
     assert note.read_bytes() == existing
     assert list(folder.iterdir()) == [note]
+
+
+def test_reexport_preserves_transcript_edited_in_vault(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(app)
+    vault = tmp_path / "vault"
+    folder = vault / "Math"
+    note = folder / "lecture.md"
+    index = folder / "Math.md"
+    created = client.post("/api/jobs", files={"file": ("lecture.pdf", _one_page_pdf(), "application/pdf")})
+    assert created.status_code == 200
+    job_id = created.json()["job_id"]
+    assert client.put(f"/api/jobs/{job_id}/pages/1", json={"markdown": "original transcript"}).status_code == 200
+    url = f"/api/jobs/{job_id}/export"
+    payload = {"vault_path": str(vault), "strategies": ["wikilinks"], "target_dir": "Math"}
+
+    first_export = client.post(url, json=payload)
+    assert first_export.status_code == 200
+    assert [Path(path) for path in first_export.json()["written"]] == [note, index]
+    original = note.read_bytes()
+    assert b"<!-- marginalia:transcript sha256=" in original
+    assert b"original transcript" in original
+
+    assert client.post(url, json=payload).status_code == 200
+    assert note.read_bytes() == original
+    index_bytes = index.read_bytes()
+    edited = original + b"\n# Annotation added in Obsidian\n"
+    note.write_bytes(edited)
+
+    response = client.post(url, json=payload)
+
+    assert response.status_code == 409
+    assert "Math/lecture.md" in response.json()["detail"]
+    assert note.read_bytes() == edited
+    assert index.read_bytes() == index_bytes
 
 
 @pytest.mark.parametrize("blocked", ["lecture.md", "Math", "Math.md"])

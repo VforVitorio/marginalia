@@ -2,12 +2,12 @@
 
 ## Why
 
-A transcript can contain the same comments as a folder index, and a handwritten note can have the same frontmatter as a transcript. Export needs to verify ownership before replacing either file. It also needs to check each index path independently so an unsafe link cannot block a usable fallback.
+A transcript can contain the same comments as a folder index. Its own export marker can also survive edits made in Obsidian. Before writing, the exporter needs to detect those edits and distinguish managed index markers from examples. An unsafe index path can block a usable fallback.
 
 ## What Changes
 
-- Add an ownership marker to generated transcripts and require the generated page structure to recognize an unmarked legacy transcript.
-- Recognize the managed index block in its Markdown context.
+- Add a SHA-256 fingerprint to generated transcripts. Preserve any file with a missing or mismatched fingerprint.
+- Ignore index markers inside transcripts, fenced code, and HTML `<pre>` blocks, including files with a UTF-8 BOM.
 - Treat unsafe index paths as unavailable. Return HTTP 409 when a circular link blocks a transcript or no safe index path remains.
 
 ## Capabilities

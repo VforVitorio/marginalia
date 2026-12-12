@@ -4,31 +4,36 @@
 
 ### Requirement: Index markers in quoted content
 
-The exporter SHALL treat a transcript or a note containing the index markers as quoted Markdown as an occupied index path.
+The exporter SHALL ignore index delimiters inside transcripts, fenced code, and HTML `<pre>` blocks. A UTF-8 BOM at the start of a note SHALL be ignored during index recognition and preserved when writing the file.
 
 #### Scenario: Transcript pages contain a literal index block
 
 - **WHEN** a transcript at an index candidate path contains the index delimiters and link list in its page content
 - **THEN** the exporter preserves that transcript and uses another safe index path if available
 
-#### Scenario: A user note shows a fenced example of an index
+#### Scenario: A user note shows a code example of an index
 
-- **WHEN** a user note includes the index delimiters and link list inside a fenced code block
+- **WHEN** a user note includes the index delimiters and link list inside fenced code or an HTML `<pre>` block, with or without a UTF-8 BOM
 - **THEN** the exporter preserves that note and uses another safe index path if available
 
-### Requirement: Transcript ownership
+### Requirement: Transcript integrity
 
-New transcripts SHALL carry an ownership marker outside the page content. The exporter SHALL replace an existing transcript only when its source matches and it has the marker or the full legacy transcript structure.
+New transcripts SHALL carry a SHA-256 fingerprint of the full export with the digest field empty. The exporter SHALL replace an existing transcript only when its source matches and its exact bytes verify against that fingerprint.
 
-#### Scenario: A user note has matching transcript frontmatter
+#### Scenario: A notebook is exported again without a vault edit
 
-- **WHEN** an existing note has matching source and page metadata without the ownership marker or the legacy page structure
-- **THEN** the job export endpoint returns HTTP 409 and preserves the note
+- **WHEN** the existing transcript belongs to the same source and its fingerprint matches
+- **THEN** export can update that transcript and write the fingerprint of the new export
 
-#### Scenario: A generated legacy transcript is exported again
+#### Scenario: A transcript has been edited in the vault
 
-- **WHEN** a same-source unmarked transcript has the generated header and all sequential page sections
-- **THEN** export updates the transcript at its existing path and includes the ownership marker
+- **WHEN** any bytes in an existing transcript have changed and its fingerprint no longer verifies
+- **THEN** the job export endpoint returns HTTP 409 before writing and preserves the edited bytes
+
+#### Scenario: A destination has no verifiable fingerprint
+
+- **WHEN** an existing note or legacy transcript has no verifiable fingerprint
+- **THEN** the job export endpoint returns HTTP 409 before writing and preserves the existing file
 
 ### Requirement: Symbolic links at export destinations
 

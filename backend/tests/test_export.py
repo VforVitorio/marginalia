@@ -80,11 +80,15 @@ def test_eponymous_notebook_export_keeps_transcript_and_index_stable(tmp_path) -
 def test_transcript_with_literal_index_markers_is_preserved(tmp_path, legacy: bool) -> None:
     quoted_index = "<!-- marginalia:folder-index -->\n- [[Example]]\n<!-- /marginalia:folder-index -->"
     original = NoteSource(name="Algebra", source_rel_dir="Algebra", pages_markdown=[quoted_index])
-    transcript = export_notes([original], ["mirror"], tmp_path)[0]
-    transcript_bytes = transcript.read_bytes()
     if legacy:
-        transcript_bytes = transcript_bytes.replace(b"<!-- marginalia:transcript -->\n\n", b"", 1)
-        transcript.write_bytes(transcript_bytes)
+        transcript = tmp_path / "Algebra" / "Algebra.md"
+        transcript.parent.mkdir()
+        transcript.write_bytes(
+            f"---\nsource: Algebra/Algebra\npages: 1\n---\n\n## Page 1\n\n{quoted_index}\n\n".encode()
+        )
+    else:
+        transcript = export_notes([original], ["mirror"], tmp_path)[0]
+    transcript_bytes = transcript.read_bytes()
 
     next_lesson = NoteSource(name="Lecture", source_rel_dir="Algebra", pages_markdown=["reviewed"])
     index = export_notes([next_lesson], ["wikilinks"], tmp_path)[-1]
@@ -94,13 +98,21 @@ def test_transcript_with_literal_index_markers_is_preserved(tmp_path, legacy: bo
     assert index.read_text(encoding="utf-8").splitlines()[1:-1] == ["- [[Lecture]]"]
 
 
-@pytest.mark.parametrize(("opener", "closer"), [("````markdown", "````"), ("~~~ markdown", "~~~")])
-def test_user_note_with_fenced_index_example_is_preserved(tmp_path, opener: str, closer: str) -> None:
+@pytest.mark.parametrize(
+    ("prefix", "opener", "closer"),
+    [
+        ("# Markdown examples\n\n", "````markdown", "````"),
+        ("# Markdown examples\n\n", "~~~ markdown", "~~~"),
+        ("\ufeff", "```md", "```"),
+        ("\ufeff", '<PRE class="example">', "</PRE>"),
+    ],
+)
+def test_user_note_with_index_example_is_preserved(tmp_path, prefix: str, opener: str, closer: str) -> None:
     folder = tmp_path / "Algebra"
     folder.mkdir()
     user_note = folder / "Algebra.md"
     example = (
-        f"# Markdown examples\n\n{opener}\n"
+        f"{prefix}{opener}\n"
         "<!-- marginalia:folder-index -->\n- [[Example]]\n<!-- /marginalia:folder-index -->\n"
         f"{closer}\n"
     ).encode()
@@ -114,16 +126,43 @@ def test_user_note_with_fenced_index_example_is_preserved(tmp_path, opener: str,
     assert index.read_text(encoding="utf-8").splitlines()[1:-1] == ["- [[Lecture]]"]
 
 
-def test_legacy_transcript_with_generated_pages_is_reexported(tmp_path) -> None:
-    note = tmp_path / "Lecture.md"
-    note.write_bytes(
-        b"---\r\nsource: Lecture\r\npages: 2\r\n---\r\n\r\n## Page 1\r\n\r\nOld text\r\n\r\n## Page 2\r\n\r\n\r\n\r\n"
+def test_generated_index_reuses_markers_outside_code_examples(tmp_path) -> None:
+    first = NoteSource(name="Lecture", source_rel_dir="Algebra", pages_markdown=["reviewed"])
+    index = export_notes([first], ["wikilinks"], tmp_path)[-1]
+    original = index.read_bytes()
+    example_markdown = (
+        b"\xef\xbb\xbf```md\n<!-- marginalia:folder-index -->\n- [[Example]]\n"
+        b"<!-- /marginalia:folder-index -->\n```\n\n"
     )
-    updated = NoteSource(name="Lecture", source_rel_dir="", pages_markdown=["updated"])
+    index.write_bytes(example_markdown + original)
+    second = NoteSource(name="Second", source_rel_dir="Algebra", pages_markdown=["reviewed"])
 
+    assert export_notes([second], ["wikilinks"], tmp_path)[-1] == index
+    expected = original.replace(b"- [[Lecture]]\n", b"- [[Lecture]]\n- [[Second]]\n")
+    assert index.read_bytes() == example_markdown + expected
+
+
+@pytest.mark.parametrize("newlines_only", [False, True])
+def test_modified_transcript_is_preserved_before_any_export_writes(tmp_path, newlines_only: bool) -> None:
+    source = NoteSource(name="Lecture", source_rel_dir="Algebra", pages_markdown=["original"])
+    note = export_notes([source], ["mirror"], tmp_path)[0]
+    original = note.read_bytes()
+    assert b"<!-- marginalia:transcript sha256=" in original
+    assert export_notes([source], ["mirror"], tmp_path) == [note]
+    assert note.read_bytes() == original
+    updated = NoteSource(name="Lecture", source_rel_dir="Algebra", pages_markdown=["updated"])
     assert export_notes([updated], ["mirror"], tmp_path) == [note]
-    assert "<!-- marginalia:transcript -->\n\n## Page 1\n\nupdated" in note.read_text(encoding="utf-8")
-    assert export_notes([updated], ["mirror"], tmp_path) == [note]
+    refreshed = note.read_bytes()
+    assert b"updated" in refreshed
+    assert refreshed != original
+    edited = refreshed.replace(b"\n", b"\r\n") if newlines_only else refreshed + b"# Obsidian annotation\n"
+    note.write_bytes(edited)
+
+    with pytest.raises(ExportCollisionError, match=r"Algebra/Lecture\.md"):
+        export_notes([source], ["wikilinks"], tmp_path)
+
+    assert note.read_bytes() == edited
+    assert list(note.parent.iterdir()) == [note]
 
 
 def test_eponymous_notebook_cannot_take_existing_index_path(tmp_path) -> None:

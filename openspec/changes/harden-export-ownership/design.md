@@ -2,18 +2,18 @@
 
 ## Context
 
-The export service checks both index filenames before writing. Its existing link block parser can recognize markers in transcript content. Legacy transcripts have a source and page count header followed by one generated section per page.
+The export service checks both index filenames before writing. A transcript header records the source and page count. Both fields can survive edits in Obsidian.
 
 ## Decisions
 
-- Place the transcript marker after the frontmatter and before the first page. Require the same source when replacing a marked transcript. For an unmarked transcript, also check the ordered page headings and their generated spacing.
-- Check for a transcript header before looking for an index block. An index block must start outside fenced code. Preserve the existing index delimiters so marked indexes can still be updated in place.
+- Place the fingerprint after the frontmatter. Compute SHA-256 over the full UTF-8 export with the digest field empty. Before replacing a transcript, check the source and recompute the fingerprint from the existing bytes without normalizing newlines or stripping a BOM.
+- Check for a transcript header before looking for index delimiters. Ignore delimiters inside fenced code and HTML `<pre>` blocks. Skip an initial UTF-8 BOM while scanning and retain it when replacing links in a managed block.
 - Resolve each destination's parent before checking the filename. A symbolic link at either index filename can then be skipped regardless of its target. An error resolving the vault path or a required directory is an export conflict. The vault containment check still runs before inspecting any candidate.
 
 ## Risks / Trade-offs
 
-A note with the exact legacy transcript structure can be indistinguishable from an old export. The generated marker provides ownership information on subsequent exports.
+A change to line endings or an added BOM invalidates the transcript fingerprint. The file stays in the vault as written by the editor.
 
 ## Migration Plan
 
-A successful re-export adds the marker to a recognized legacy transcript. Existing folder indexes keep their marker format and file paths.
+Legacy transcripts and transcripts with a plain ownership marker have no fingerprint. Re-exporting to those paths returns a conflict. Existing folder indexes keep their marker format and file paths.
