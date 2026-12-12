@@ -48,6 +48,7 @@ See `docs/ARCHITECTURE.md` for data flow and module boundaries.
 - Branches use `fix/<issue>-<slug>`, `feat/<issue>-<slug>`, `docs/<issue>-<slug>`, or `chore/<issue>-<slug>`.
 - Reviewed batches move from `dev` to `main` through grouped pull requests. Never commit directly to `main` or bypass branch protection.
 - Do not squash merge. Release Please uses individual Conventional Commit history.
+- After an issue PR is merged and no active worktree needs it, delete the short-lived branch locally and from origin. Keep `dev` and `main`.
 - Use imperative English Conventional Commits such as `fix(export): preserve existing notes`.
 - Do not add AI, model, or co-author attribution to commits, pull requests, issues, or release notes.
 - Required checks are `test`, `lint`, `typecheck`, and `frontend-build`. All must pass before merging. Security scans remain advisory unless branch protection changes.
