@@ -15,6 +15,7 @@ import httpx
 
 from marginalia.jobs.store import JobStore
 from marginalia.ocr.engine import OCREngine
+from marginalia.ocr.openai_compat import OCRStreamError
 from marginalia.ocr.prompts import HANDWRITING_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,8 @@ def _error_message(exc: Exception) -> str:
     """
     if isinstance(exc, httpx.ConnectError):
         return "Can't reach the OCR provider — is it running and reachable?"
+    if isinstance(exc, (OCRStreamError, httpx.RemoteProtocolError)):
+        return "The OCR provider didn't finish the page. Check the provider and reopen the job to retry."
     if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
         # TimeoutError also covers PAGE_TIMEOUT_S expiring (asyncio.timeout, BE-10), not just httpx's
         # own timeout classes — both mean "the provider didn't produce the page in time".
