@@ -1,7 +1,7 @@
 # marginalia — Architecture
 
 Architecture decisions, data flow, and module boundaries. For each decision: what is chosen, what is
-rejected, and why. Working conventions live in [CLAUDE.md](../CLAUDE.md); the MVP scope and what's parked,
+rejected, and why. Working conventions live in [AGENTS.md](../AGENTS.md); the MVP scope and what's parked,
 in [BACKLOG.md](../BACKLOG.md).
 
 ## 0. Summary

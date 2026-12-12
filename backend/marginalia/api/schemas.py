@@ -1,4 +1,4 @@
-"""Pydantic request/response models for the ``/api`` contract (see CLAUDE.md §6)."""
+"""Pydantic request/response models for the ``/api`` contract (see AGENTS.md section 6)."""
 
 from __future__ import annotations
 

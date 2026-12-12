@@ -26,5 +26,5 @@ None.
 - `.github/workflows/ci.yml`
 - `.github/workflows/codeql.yml`
 - `.github/workflows/osv-scanner.yml`
-- `CLAUDE.md`
+- `AGENTS.md`
 - OpenSpec project configuration
