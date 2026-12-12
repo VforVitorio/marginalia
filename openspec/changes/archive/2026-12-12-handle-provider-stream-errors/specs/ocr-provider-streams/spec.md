@@ -1,3 +1,7 @@
+## Purpose
+
+Define provider stream completion and failure behavior so incomplete OCR stays explicit and retryable.
+
 ## ADDED Requirements
 
 ### Requirement: Detect unsuccessful provider streams

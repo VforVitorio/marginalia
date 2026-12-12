@@ -8,5 +8,5 @@
 ## 2. Verify security and compatibility
 
 - [x] 2.1 Export the locked production requirements and verify `pip-audit` reports no findings.
-- [ ] 2.2 Verify the lockfile package set against OSV and confirm known vulnerable versions are absent.
-- [ ] 2.3 Run backend tests, mypy, Ruff, and a real local API request using the resolved environment.
+- [x] 2.2 Verify the lockfile package set against OSV and confirm known vulnerable versions are absent.
+- [x] 2.3 Run backend tests, mypy, Ruff, and a real local API request using the resolved environment.
