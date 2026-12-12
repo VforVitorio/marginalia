@@ -6,16 +6,22 @@ The runner keeps the current page index and the chunks generated for that page. 
 
 The SSE transport can send keep-alive comments whenever no data frame is ready, including before the initial snapshot. Data frames remain in the order the runner emits them.
 
+## Browser reload
+
+The browser stores the active job's ID, name, and page count. A reload opens Review, which fetches the job and transcript from the API before opening a stream. Review offers Retry load and Back to Import if the API cannot load the job. The reference stays available until the user forgets the job, finishes the workflow, or imports another notebook. Transcript and credential storage stays on the server.
+
 ## Stop and Resume
 
 `POST /api/jobs/{job_id}/stop` cancels the shared background runner and waits for it to finish. The runner saves the generated prefix with the page still incomplete before it publishes the stopped event. Closing a stream only removes its subscriber.
 
 The job persists the `stopped` status. Reloading Review restores the saved text and the Resume action. A stream requested while stopped returns the saved snapshot and closes. `POST /api/jobs/{job_id}/resume` changes the job to `pending`, which allows a new stream to start the runner. The runner skips completed pages. When it starts the unfinished page, the new transcription replaces the old prefix.
 
-Review makes a page read-only while it is streaming. After Stop, the user can edit and save the persisted prefix. A provider error unlocks the editor and retains the visible text for review or retry. Issue #203 supplies the shared lock and atomic-write safeguards for concurrent OCR and edit writes to the job record.
+Review keeps unfinished pages read-only while OCR runs or the connection is lost. This prevents a queued edit from racing OCR when the runner starts that page. Completed pages remain editable. After Stop, the user can edit and save the persisted prefix. A provider error unlocks the editor and retains the visible text for review or retry. Issue #203 supplies the shared lock and atomic-write safeguards for concurrent OCR and edit writes to the job record.
 
 ## Export
 
 Review offers full export after OCR completes and all edits are saved. After confirmed Stop, it offers partial export if a completed page or saved OCR text exists. Partial export uses the normal note format in source page order. It includes the saved prefix and leaves sections for unstarted pages blank. The Export button and the step indicator use the same readiness state. A failed save keeps both entry points unavailable until the edit is saved.
+
+App keeps Review mounted while a save is scheduled or in flight or a Stop or Resume request is pending. It disables Back and step navigation and rechecks the pending state before any animated transition completes. A browser unload during pending work prompts the user before leaving.
 
 The export API accepts completed jobs and stopped jobs with saved transcription. It returns HTTP 409 for other lifecycle states or when a stopped job has no saved transcription.

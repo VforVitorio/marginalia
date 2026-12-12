@@ -4,6 +4,7 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  ApiError,
   getJob,
   resumeJob,
   stopJob,
@@ -13,7 +14,7 @@ import {
 } from "../api/client";
 import type { SseEvent, StreamPage } from "../lib/sse";
 import { useJobStream } from "../lib/useJobStream";
-import { applyPageEvent, canExportReview, type OcrStatus } from "../lib/reviewReducer";
+import { applyPageEvent, canEditReviewPage, canExportReview, type OcrStatus } from "../lib/reviewReducer";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { MarkdownEditor } from "../components/MarkdownEditor";
 import { Spinner } from "../components/Spinner";
@@ -24,7 +25,9 @@ interface ReviewProps {
   pageCount: number;
   onExport: () => void;
   onExportReadyChange: (ready: boolean) => void;
+  onPendingWorkChange: (pending: boolean) => void;
   onBack: () => void;
+  onForget: () => void;
 }
 
 type SaveStatus = { type: "saving" } | { type: "error"; message: string };
@@ -33,16 +36,17 @@ function savedPages(pages: PageState[]): StreamPage[] {
   return pages.map(({ index, markdown, done }) => ({ index, markdown, done, streaming: false }));
 }
 
-export function Review({ jobId, jobName, pageCount, onExport, onExportReadyChange, onBack }: ReviewProps) {
-  // Page indices are 1-based to match the backend (ingest enumerates from 1).
-  const [pages, setPages] = useState<StreamPage[]>(() =>
-    Array.from({ length: pageCount }, (_, i) => ({
-      index: i + 1,
-      markdown: "",
-      done: false,
-      streaming: false,
-    })),
-  );
+export function Review({
+  jobId,
+  jobName,
+  pageCount,
+  onExport,
+  onExportReadyChange,
+  onPendingWorkChange,
+  onBack,
+  onForget,
+}: ReviewProps) {
+  const [pages, setPages] = useState<StreamPage[]>([]);
   // activePage is the 1-based page index (not an array position) — look pages up by .index.
   const [activePage, setActivePage] = useState(1);
   const [ocrStatus, setOcrStatus] = useState<OcrStatus>("running");
@@ -51,6 +55,7 @@ export function Review({ jobId, jobName, pageCount, onExport, onExportReadyChang
   const [streamError, setStreamError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   const streamClosed = useRef(false);
   const editedPages = useRef(new Set<number>());
@@ -62,19 +67,28 @@ export function Review({ jobId, jobName, pageCount, onExport, onExportReadyChang
   // ── Initial state fetch ──────────────────────────────────────────────────
 
   useEffect(() => {
+    let active = true;
     getJob(jobId)
       .then((job) => {
+        if (!active) return;
         setPages(savedPages(job.pages));
         if (job.status === "done" || job.status === "stopped") setOcrStatus(job.status);
       })
       .catch((err) => {
-        // Surface the failure instead of silently starting empty — an empty
-        // editor that a dropped stream then marks "done" reads as an exportable
-        // job with no content. The stream may still fill pages if it works.
-        setLoadError(err instanceof Error ? err.message : "Couldn't load this job.");
+        if (!active) return;
+        if (err instanceof ApiError && err.status === 404) {
+          setLoadError("This saved job is no longer available.");
+        } else {
+          setLoadError(err instanceof Error ? err.message : "Couldn't load this job.");
+        }
       })
-      .finally(() => setInitialLoading(false));
-  }, [jobId]);
+      .finally(() => {
+        if (active) setInitialLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [jobId, loadAttempt]);
 
   // ── SSE stream ───────────────────────────────────────────────────────────
 
@@ -119,7 +133,6 @@ export function Review({ jobId, jobName, pageCount, onExport, onExportReadyChang
       }
       const edits = new Set(editedPages.current);
       setPages((prev) => applyPageEvent(prev, event, edits));
-      setLoadError(null);
     },
     [flushDeltaBufferNow],
   );
@@ -166,7 +179,7 @@ export function Review({ jobId, jobName, pageCount, onExport, onExportReadyChang
   );
 
   useJobStream(
-    initialLoading || ocrStatus !== "running" ? null : jobId,
+    initialLoading || loadError !== null || ocrStatus !== "running" ? null : jobId,
     handleSseEvent,
     undefined,
     () => {
@@ -289,11 +302,19 @@ export function Review({ jobId, jobName, pageCount, onExport, onExportReadyChang
     [scheduleSave],
   );
 
+  const active = pages.find((page) => page.index === activePage);
+  const activeEditable =
+    active !== undefined &&
+    canEditReviewPage(ocrStatus, active) &&
+    (active.done || pendingAction !== "resume");
+
   // Bound to the active page, so it's a new reference only when the user
   // switches pages — not on every render triggered by streaming elsewhere.
   const handleActiveMarkdownChange = useCallback(
-    (value: string) => handleMarkdownChange(activePage, value),
-    [activePage, handleMarkdownChange],
+    (value: string) => {
+      if (activeEditable) handleMarkdownChange(activePage, value);
+    },
+    [activeEditable, activePage, handleMarkdownChange],
   );
 
   // On unmount, flush any debounced-but-unsaved edit before clearing its timer.
@@ -317,12 +338,17 @@ export function Review({ jobId, jobName, pageCount, onExport, onExportReadyChang
 
   // ── Rendering ────────────────────────────────────────────────────────────
 
-  const active = pages.find((p) => p.index === activePage);
-
   const doneCount = pages.filter((p) => p.done).length;
   const progress = pageCount > 0 ? doneCount / pageCount : 0;
   const pendingWork = pendingAction !== null || pageSaves.size > 0;
+  const savingEdits = Array.from(pageSaves.values()).some((save) => save.type === "saving");
+  const hasInFlightWork = pendingAction !== null || savingEdits;
+
   const exportReady = canExportReview(ocrStatus, pages, doneCount === pageCount, pendingWork);
+  useLayoutEffect(() => {
+    onPendingWorkChange(pendingWork);
+    return () => onPendingWorkChange(false);
+  }, [pendingWork, onPendingWorkChange]);
   useLayoutEffect(() => {
     onExportReadyChange(exportReady);
     return () => onExportReadyChange(false);
@@ -344,6 +370,29 @@ export function Review({ jobId, jobName, pageCount, onExport, onExportReadyChang
     );
   }
 
+  if (loadError) {
+    return (
+      <div className="flex flex-col gap-4">
+        <h2 className="font-serif text-lg font-medium text-primary">{jobName}</h2>
+        <p className="text-sm text-secondary" role="alert">{loadError}</p>
+        <div className="flex flex-wrap gap-2">
+          <button
+            className="btn-primary"
+            onClick={() => {
+              setInitialLoading(true);
+              setLoadError(null);
+              setLoadAttempt((attempt) => attempt + 1);
+            }}
+          >
+            Retry load
+          </button>
+          <button className="btn-secondary" onClick={onBack}>Back to Import</button>
+          <button className="btn-secondary" onClick={onForget}>Forget job</button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-4 w-full">
       {/* Header row */}
@@ -352,6 +401,7 @@ export function Review({ jobId, jobName, pageCount, onExport, onExportReadyChang
           <h2 className="font-serif text-lg font-medium text-primary truncate">{jobName}</h2>
           <p className="text-xs text-muted mt-0.5" role="status">
             {statusText}
+            {savingEdits && " Saving edits…"}
           </p>
         </div>
 
@@ -398,8 +448,11 @@ export function Review({ jobId, jobName, pageCount, onExport, onExportReadyChang
             Reconnect
           </button>
         )}
-        <button className="btn-secondary" onClick={onBack}>
+        <button className="btn-secondary" onClick={onBack} disabled={pendingWork}>
           ← Back
+        </button>
+        <button className="btn-secondary" onClick={onForget} disabled={hasInFlightWork}>
+          Forget job
         </button>
         <button
           className="btn-primary"
@@ -427,12 +480,6 @@ export function Review({ jobId, jobName, pageCount, onExport, onExportReadyChang
           </div>
         );
       })}
-      {loadError && (
-        <ErrorBanner
-          message={`Couldn't load saved progress: ${loadError}`}
-          onDismiss={() => setLoadError(null)}
-        />
-      )}
 
       {/* Page tabs */}
       <PageTabs pages={pages} activePage={activePage} onSelect={setActivePage} />
@@ -477,7 +524,7 @@ export function Review({ jobId, jobName, pageCount, onExport, onExportReadyChang
             <MarkdownEditor
               value={active.markdown}
               onChange={handleActiveMarkdownChange}
-              streaming={active.streaming}
+              streaming={!activeEditable}
               placeholder={
                 active.streaming
                   ? "Transcribing…"

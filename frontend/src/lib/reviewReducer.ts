@@ -10,6 +10,11 @@ import type { SseEvent, StreamPage } from "./sse";
 
 export type OcrStatus = "running" | "stopped" | "done" | "error" | "disconnected";
 
+/** An unfinished page stays read-only until OCR stops or fails. */
+export function canEditReviewPage(status: OcrStatus, page: StreamPage): boolean {
+  return !page.streaming && (page.done || status === "stopped" || status === "error");
+}
+
 /**
  * Reconcile a snapshot or apply a live page update. Locally edited pages keep
  * their current Markdown when a snapshot arrives.

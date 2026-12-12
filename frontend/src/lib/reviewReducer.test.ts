@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { applyPageEvent, canExportReview } from "./reviewReducer";
+import { applyPageEvent, canEditReviewPage, canExportReview } from "./reviewReducer";
 import type { StreamPage } from "./sse";
 
 const pages = (): StreamPage[] => [
@@ -94,5 +94,18 @@ describe("canExportReview", () => {
   it("blocks partial export until edits finish saving", () => {
     expect(canExportReview("stopped", pages(), false, true)).toBe(false);
     expect(canExportReview("stopped", pages(), false, false)).toBe(true);
+  });
+});
+
+describe("canEditReviewPage", () => {
+  it("keeps a queued page read-only while another page is streaming", () => {
+    const [active, queued] = applyPageEvent(pages(), { type: "page_started", index: 1 });
+    expect(active.streaming).toBe(true);
+    expect(queued.streaming).toBe(false);
+    expect(canEditReviewPage("running", queued)).toBe(false);
+    expect(canEditReviewPage("disconnected", queued)).toBe(false);
+    expect(canEditReviewPage("running", { ...queued, done: true })).toBe(true);
+    expect(canEditReviewPage("stopped", queued)).toBe(true);
+    expect(canEditReviewPage("error", queued)).toBe(true);
   });
 });

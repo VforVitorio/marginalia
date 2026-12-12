@@ -22,6 +22,16 @@ Review SHALL restore the latest completed pages and the active page's current OC
 - **THEN** the transport sends a keep-alive comment
 - **AND** it delivers the data frames in the order emitted by the runner
 
+### Requirement: Restore the active job after a browser reload
+
+The app SHALL persist the active job's ID, name, and page count in browser storage when a job is created. It SHALL open Review on reload and load the job's transcript from the API. It SHALL clear the stored reference after the user finishes the workflow or forgets the job. Transcript text and credentials SHALL remain on the server.
+
+#### Scenario: The saved job is unavailable
+
+- **WHEN** Review cannot load the saved job
+- **THEN** it shows a load error and offers a retry and a return to Import
+- **AND** it keeps the stored reference unless the user forgets the job or opens another notebook
+
 ### Requirement: Stop and resume OCR
 
 Stop SHALL cancel the background runner, preserve completed pages, and persist the generated text of the active page as incomplete. The job SHALL persist its stopped status after cancellation finishes. Resuming SHALL start from the first incomplete page and replace its old OCR prefix.
@@ -44,9 +54,14 @@ Stop SHALL cancel the background runner, preserve completed pages, and persist t
 - **WHEN** the user resumes a stopped job
 - **THEN** OCR skips completed pages and starts the incomplete page from the beginning
 
-### Requirement: Edit a page outside active streaming
+### Requirement: Edit a page when OCR cannot overwrite the edit
 
-Review SHALL make transcript editing available whenever the page is not streaming.
+Review SHALL keep completed pages editable. It SHALL keep unfinished pages read-only while OCR is running or disconnected and unlock them after a confirmed Stop or provider error.
+
+#### Scenario: Select a queued page during OCR
+
+- **WHEN** the user views an unfinished page before OCR starts it
+- **THEN** Review keeps the page read-only so an edit cannot race the pending OCR write
 
 #### Scenario: Edit the stopped transcript
 
@@ -75,8 +90,15 @@ Review SHALL allow export only after OCR completes or Stop is confirmed, and onl
 
 #### Scenario: Navigate before export is ready
 
-- **WHEN** the job cannot yet be exported
+- **WHEN** the job cannot yet be exported and Review has no pending work
 - **THEN** the step indicator prevents forward navigation to Export and keeps backward navigation available
+
+#### Scenario: Leave Review during a save or lifecycle request
+
+- **WHEN** a save is scheduled, in flight, or has failed, or a Stop or Resume request is pending
+- **THEN** Back and the step indicator keep the current Review open until the save succeeds or a Stop or Resume request finishes
+- **AND** export stays unavailable until the current transcription is saved
+- **AND** after a failed save, the user can retry the save or explicitly forget the job
 
 #### Scenario: Export from an ineligible job
 
