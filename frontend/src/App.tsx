@@ -8,7 +8,7 @@
  * Theme is managed by ThemeToggle (persisted to localStorage).
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import gsap from "gsap";
 
 import {
@@ -52,6 +52,16 @@ interface ActiveJob {
 export default function App() {
   const [step, setStep] = useState<Step>("import");
   const [activeJob, setActiveJob] = useState<ActiveJob | null>(null);
+  const [reviewExportReady, setReviewExportReady] = useState(false);
+  const reviewExportReadyRef = useRef(false);
+
+  const handleExportReadyChange = useCallback((ready: boolean) => {
+    reviewExportReadyRef.current = ready;
+    setReviewExportReady(ready);
+  }, []);
+
+  const exportStepAvailable = step === "export" || reviewExportReady;
+  const maxStep = activeJob ? (exportStepAvailable ? STEP_INDEX.export : STEP_INDEX.review) : STEP_INDEX.import;
 
   const [status, setStatus] = useState<ProviderStatus[] | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -101,7 +111,8 @@ export default function App() {
       duration: 0.2,
       ease: "power2.in",
       onComplete: () => {
-        setStep(nextStep);
+        // A save or a resume can start while Review is fading out.
+        if (nextStep !== "export" || reviewExportReadyRef.current) setStep(nextStep);
         // Move focus into the new step (keyboard / SR users follow the change).
         el.focus({ preventScroll: true });
         // Enter next step.
@@ -117,11 +128,13 @@ export default function App() {
   // ── Event handlers ───────────────────────────────────────────────────────
 
   function handleJobCreated(jobId: string, name: string, pageCount: number) {
+    handleExportReadyChange(false);
     setActiveJob({ jobId, name, pageCount });
     transitionToStep("review");
   }
 
   function handleGoExport() {
+    if (!activeJob || step !== "review" || !reviewExportReadyRef.current) return;
     transitionToStep("export");
   }
 
@@ -130,17 +143,17 @@ export default function App() {
   }
 
   function handleDone() {
+    handleExportReadyChange(false);
     setActiveJob(null);
     transitionToStep("import");
   }
 
-  // Navigate via the step indicator. A job unlocks all three steps; without one
-  // only Import is reachable. Never jump forward past current progress.
   function handleStepClick(index: number) {
-    const maxStep = activeJob ? 2 : 0;
     if (index > maxStep) return;
     const target = STEP_BY_INDEX[index];
-    if (target && target !== step) transitionToStep(target);
+    if (!target || target === step) return;
+    if (target === "export") handleGoExport();
+    else transitionToStep(target);
   }
 
   function handleBackToImport() {
@@ -212,7 +225,7 @@ export default function App() {
             <div className="order-3 sm:order-2 w-full sm:w-auto sm:flex-1 flex justify-center">
               <StepIndicator
                 current={STEP_INDEX[step]}
-                maxStep={activeJob ? 2 : 0}
+                maxStep={maxStep}
                 onStepClick={handleStepClick}
               />
             </div>
@@ -269,6 +282,7 @@ export default function App() {
                 jobName={activeJob.name}
                 pageCount={activeJob.pageCount}
                 onExport={handleGoExport}
+                onExportReadyChange={handleExportReadyChange}
                 onBack={handleBackToImport}
               />
             )}

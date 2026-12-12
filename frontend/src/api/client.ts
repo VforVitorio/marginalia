@@ -80,7 +80,7 @@ export interface PageState {
 export interface JobState {
   job_id: string;
   name: string;
-  status: "pending" | "running" | "done" | "error";
+  status: "pending" | "running" | "stopped" | "done" | "error";
   pages: PageState[];
 }
 
@@ -303,6 +303,16 @@ export async function createJobFromScan(relPath: string): Promise<JobCreated> {
 
 export async function getJob(jobId: string): Promise<JobState> {
   return apiFetch<JobState>(`/jobs/${jobId}`);
+}
+
+/** Stop the OCR runner and return the saved progress. */
+export async function stopJob(jobId: string): Promise<JobState> {
+  return apiFetch<JobState>(`/jobs/${jobId}/stop`, { method: "POST" });
+}
+
+/** Allow the stream to restart a stopped OCR job. */
+export async function resumeJob(jobId: string): Promise<JobState> {
+  return apiFetch<JobState>(`/jobs/${jobId}/resume`, { method: "POST" });
 }
 
 export async function updatePageMarkdown(

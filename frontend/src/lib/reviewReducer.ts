@@ -6,35 +6,61 @@
  * this module only computes the next `pages` array for one event.
  */
 
-import type { SseEvent } from "./sse";
+import type { SseEvent, StreamPage } from "./sse";
 
-export interface ReviewPage {
-  index: number;
-  markdown: string;
-  done: boolean;
-  streaming: boolean;
-}
+export type OcrStatus = "running" | "stopped" | "done" | "error" | "disconnected";
 
 /**
- * Apply one SSE event's page-state transition, returning a new array with only
- * the affected page replaced (referentially stable for untouched pages, so a
- * memoized page pane doesn't re-render). `page_delta` appends its text — the
- * caller may pass coalesced text from its own buffer. Events that don't touch
- * page state (`job_done`, `error`) return the array unchanged.
+ * Reconcile a snapshot or apply a live page update. Locally edited pages keep
+ * their current Markdown when a snapshot arrives.
  */
-export function applyPageEvent(pages: ReviewPage[], event: SseEvent): ReviewPage[] {
+export function applyPageEvent(
+  pages: StreamPage[],
+  event: SseEvent,
+  editedPages?: ReadonlySet<number>,
+): StreamPage[] {
   switch (event.type) {
+    case "job_snapshot":
+    case "job_stopped": {
+      if (!editedPages?.size) return event.pages;
+      const localMarkdown = new Map(
+        pages.filter((page) => editedPages.has(page.index)).map((page) => [page.index, page.markdown]),
+      );
+      return event.pages.map((page) => ({
+        ...page,
+        markdown: page.streaming ? page.markdown : (localMarkdown.get(page.index) ?? page.markdown),
+      }));
+    }
     case "page_started":
-      return pages.map((page) => (page.index === event.index ? { ...page, streaming: true } : page));
+      return pages.map((page) =>
+        page.index === event.index && !page.done ? { ...page, markdown: "", streaming: true } : page,
+      );
     case "page_delta":
       return pages.map((page) =>
-        page.index === event.index ? { ...page, markdown: page.markdown + event.text } : page,
+        page.index === event.index && !page.done
+          ? { ...page, markdown: page.markdown + event.text }
+          : page,
       );
     case "page_done":
       return pages.map((page) =>
         page.index === event.index ? { ...page, done: true, streaming: false } : page,
       );
+    case "error":
+      if (!pages.some((page) => page.streaming)) return pages;
+      return pages.map((page) => (page.streaming ? { ...page, streaming: false } : page));
     default:
       return pages;
   }
+}
+
+/** Full or partial export can open once the job and its edits have reached a saved state. */
+export function canExportReview(
+  status: OcrStatus,
+  pages: StreamPage[],
+  allPagesDone: boolean,
+  pendingWork: boolean,
+): boolean {
+  if (pendingWork) return false;
+  if (status === "done") return allPagesDone;
+  return status === "stopped" && pages.some((page) => page.done || page.markdown.trim() !== "");
 }

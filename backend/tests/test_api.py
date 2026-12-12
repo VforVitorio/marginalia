@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import httpx
 import pymupdf
 from fastapi.testclient import TestClient
 
@@ -35,6 +37,7 @@ def _one_page_pdf() -> bytes:
 
 def test_full_api_flow(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)  # isolate data/ and providers.toml under tmp
+    monkeypatch.setitem(app.dependency_overrides, get_active_engine, _FakeEngine)
     client = TestClient(app)
 
     assert client.get("/api/settings").json()["strategies"] == ["mirror"]
@@ -52,6 +55,7 @@ def test_full_api_flow(tmp_path, monkeypatch) -> None:
     assert image.status_code == 200
     assert image.content.startswith(b"\x89PNG")
 
+    assert '"type": "job_done"' in client.get(f"/api/jobs/{job_id}/stream").text
     client.put(f"/api/jobs/{job_id}/pages/1", json={"markdown": "# Edited"})
     assert client.get(f"/api/jobs/{job_id}").json()["pages"][0]["markdown"] == "# Edited"
 
@@ -88,9 +92,11 @@ def test_scan_lists_pdfs_in_scan_folder(tmp_path, monkeypatch) -> None:
 
 def test_loose_upload_exports_under_target_dir(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(app.dependency_overrides, get_active_engine, _FakeEngine)
     client = TestClient(app)
     vault = str(tmp_path / "vault")
     job_id = client.post("/api/jobs", files={"file": ("memo.pdf", _one_page_pdf(), "application/pdf")}).json()["job_id"]
+    assert '"type": "job_done"' in client.get(f"/api/jobs/{job_id}/stream").text
     written = client.post(
         f"/api/jobs/{job_id}/export",
         json={"vault_path": vault, "strategies": ["mirror"], "target_dir": "inbox"},
@@ -346,3 +352,66 @@ def test_ocr_stream_with_fake_engine(tmp_path, monkeypatch) -> None:
         assert "job_done" in body
     finally:
         app.dependency_overrides.clear()
+
+
+async def test_running_export_is_rejected_and_confirmed_stop_exports_saved_prefix(tmp_path, monkeypatch) -> None:
+    class PausedEngine(_FakeEngine):
+        def __init__(self) -> None:
+            self.waiting = asyncio.Event()
+            self.finish_page = asyncio.Event()
+            self.calls = 0
+
+        async def transcribe_page(self, image_png: bytes, prompt: str) -> AsyncIterator[str]:
+            self.calls += 1
+            yield "saved partial prefix"
+            self.waiting.set()
+            await self.finish_page.wait()
+            yield " and final suffix"
+
+    monkeypatch.chdir(tmp_path)
+    engine = PausedEngine()
+    monkeypatch.setitem(app.dependency_overrides, get_active_engine, lambda: engine)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        created = await client.post("/api/jobs", files={"file": ("n.pdf", _one_page_pdf(), "application/pdf")})
+        job_url = f"/api/jobs/{created.json()['job_id']}"
+        vault = tmp_path / "vault"
+        export_body = {"vault_path": str(vault), "strategies": ["mirror"]}
+        assert (await client.post(f"{job_url}/export", json=export_body)).status_code == 409
+
+        live_stream = asyncio.create_task(client.get(f"{job_url}/stream"))
+        try:
+            await asyncio.wait_for(engine.waiting.wait(), timeout=3)
+            assert (await client.get(job_url)).json()["status"] == "running"
+            active_export = await client.post(f"{job_url}/export", json=export_body)
+            assert active_export.status_code == 409
+            assert not vault.exists()
+
+            stop = await client.post(f"{job_url}/stop")
+            assert stop.status_code == 200
+            assert stop.json()["status"] == "stopped"
+            assert stop.json()["pages"][0]["markdown"] == "saved partial prefix"
+            assert stop.json()["pages"][0]["done"] is False
+        finally:
+            engine.finish_page.set()
+            live_response = await asyncio.wait_for(live_stream, timeout=3)
+
+        assert '"type": "job_stopped"' in live_response.text
+        assert (await client.get(job_url)).json()["status"] == "stopped"
+        reattached_stream = await client.get(f"{job_url}/stream")
+        assert '"type": "job_stopped"' in reattached_stream.text
+        assert "page_started" not in reattached_stream.text
+        assert engine.calls == 1
+
+        stopped_export = await client.post(f"{job_url}/export", json=export_body)
+        assert stopped_export.status_code == 200
+        markdown = Path(stopped_export.json()["written"][0]).read_text(encoding="utf-8")
+        assert "\n\nsaved partial prefix\n" in markdown
+        assert "final suffix" not in markdown
+
+        resumed = await client.post(f"{job_url}/resume")
+        assert resumed.json()["status"] == "pending"
+        resumed_stream = await client.get(f"{job_url}/stream")
+        assert '"type": "job_done"' in resumed_stream.text
+        assert engine.calls == 2
+        assert (await client.get(job_url)).json()["pages"][0]["markdown"] == "saved partial prefix and final suffix"

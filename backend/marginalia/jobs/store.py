@@ -22,6 +22,7 @@ from marginalia.ingest.pdf import Notebook
 # job_id reaches the filesystem from the URL, so it must be exactly the shape create() produces
 # (uuid4().hex). Anything else (path separators, "..", absolute paths) is rejected — path-traversal guard.
 _JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+JobStatus = Literal["pending", "running", "stopped", "done", "error"]
 
 # A single local process can have multiple store instances. Serialize their job record mutations.
 _JOB_MUTATION_LOCK = RLock()
@@ -47,7 +48,7 @@ class JobRecord(BaseModel):
     job_id: str
     name: str
     source_rel_path: str
-    status: Literal["pending", "running", "done", "error"] = "pending"
+    status: JobStatus = "pending"
     pages: list[JobPage] = Field(default_factory=list)
 
 
@@ -120,7 +121,7 @@ class JobStore:
         """Filesystem path of a page's PNG (the API serves it as an image)."""
         return self._job_dir(job_id) / f"page_{index}.png"
 
-    def set_status(self, job_id: str, status: Literal["pending", "running", "done", "error"]) -> JobRecord:
+    def set_status(self, job_id: str, status: JobStatus) -> JobRecord:
         """Update and persist a job's status."""
         with _JOB_MUTATION_LOCK:
             record = self.load(job_id)
