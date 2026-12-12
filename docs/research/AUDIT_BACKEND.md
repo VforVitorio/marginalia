@@ -347,7 +347,7 @@ bounding a totally silent stall. Same treatment for `pull_model` (covered in BE-
 page-level ceiling is the orchestrator — engine-agnostic, keeps the boundary intact:
 
 ```python
-async with asyncio.timeout(PAGE_TIMEOUT_S):   # e.g. 600
+async with asyncio.timeout(PAGE_TIMEOUT_S):  # e.g. 600
     async for chunk in engine.transcribe_page(image, prompt):
         ...
 ```
