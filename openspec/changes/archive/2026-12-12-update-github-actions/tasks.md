@@ -9,5 +9,5 @@
 ## 2. Verify workflow compatibility
 
 - [x] 2.1 Parse every modified workflow and inspect the complete diff.
-- [ ] 2.2 Verify the frontend build and action-specific CI checks pass.
-- [ ] 2.3 Close superseded Dependabot Action PRs after this issue branch has merged into dev.
+- [x] 2.2 Verify the frontend build and action-specific CI checks pass.
+- [x] 2.3 Close superseded Dependabot Action PRs after this issue branch has merged into dev.
