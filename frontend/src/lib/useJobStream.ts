@@ -6,7 +6,7 @@
  * its own module with React as an explicit dependency.
  */
 
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent } from "react";
 import { connectJobStream, type SseEvent } from "./sse";
 
 /**
@@ -24,24 +24,18 @@ export function useJobStream(
   onClose?: () => void,
   onError?: () => void,
 ): void {
-  // Stable refs so the effect doesn't re-run when callback identity changes.
-  const onEventRef = useRef(onEvent);
-  onEventRef.current = onEvent;
-
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  const onErrorRef = useRef(onError);
-  onErrorRef.current = onError;
+  const dispatchEvent = useEffectEvent(onEvent);
+  const dispatchClose = useEffectEvent(() => onClose?.());
+  const dispatchError = useEffectEvent(() => onError?.());
 
   useEffect(() => {
     if (!jobId) return;
 
     const cleanup = connectJobStream(jobId, {
-      onEvent: (ev) => onEventRef.current(ev),
+      onEvent: (event) => dispatchEvent(event),
       // onClose = terminal (run finished); onError = network drop (interrupted).
-      onClose: () => onCloseRef.current?.(),
-      onError: () => onErrorRef.current?.(),
+      onClose: () => dispatchClose(),
+      onError: () => dispatchError(),
     });
 
     return cleanup;
