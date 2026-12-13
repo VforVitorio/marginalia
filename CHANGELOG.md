@@ -2,57 +2,17 @@
 
 ## [1.3.0](https://github.com/VforVitorio/marginalia/compare/v1.2.0...v1.3.0) (2026-12-12)
 
+### Highlights
 
-### Features
+- OCR jobs can be stopped, resumed and restored after a reload. Provider failures remain incomplete until an explicit retry. Stale or delayed edits now return HTTP 409 rather than silently replacing newer text.
+- Export preflights destinations, preserves Obsidian edits, fingerprints generated notes and detects unsafe symlinks. Existing notes without a verifiable fingerprint now return a conflict instead of being overwritten.
+- The initial Import screen loads **57.7% fewer JavaScript bytes**, from 794,964 to 336,440. Gzip bytes fall **55.8%**, from 244,002 to 107,849. Review and Export load only when opened. The full import-to-export path transfers about 0.25% more bytes (0.68% more gzip); no end-to-end OCR time reduction was measured.
+- Python and frontend dependencies were refreshed, and CodeQL, OSV-Scanner and dependency audits passed.
+- Contributor workflow now uses `dev`, OpenSpec and shared `AGENTS.md` guidance.
 
-* promote audited improvements to main ([7cab5d6](https://github.com/VforVitorio/marginalia/commit/7cab5d6b906eca11980056336809a8ee622d4d5e))
+### Engineering note
 
-
-### Bug Fixes
-
-* **export:** Preserve Obsidian edits. Re-export now returns a conflict when the generated note changed or an older note has no verifiable fingerprint, leaving that note untouched.
-
-* **export:** preserve transcripts edited in the vault ([46f1541](https://github.com/VforVitorio/marginalia/commit/46f1541e73c51b6f6d4a86622a005afb6331307a))
-* **export:** protect edited transcript markers and HTML examples ([b002498](https://github.com/VforVitorio/marginalia/commit/b0024983b314dff278ac602047503160ea8a7453))
-* **export:** protect notebook notes from index collisions ([4586b13](https://github.com/VforVitorio/marginalia/commit/4586b13fc0740befa6e243ac3bbf23fbee3deb5e))
-* **export:** protect notebook notes from index collisions ([fe2ca98](https://github.com/VforVitorio/marginalia/commit/fe2ca982157c6a8e23cb72aacfe57ff9f0c47ec5))
-* **export:** verify note ownership before writing ([744478d](https://github.com/VforVitorio/marginalia/commit/744478d13d1b3f28bb15245ec3540ab1953b28c9))
-* **export:** verify note ownership before writing ([0a98532](https://github.com/VforVitorio/marginalia/commit/0a98532898a809b7eb884387f0b5204dfba57474))
-* **jobs:** protect incomplete edits across retries ([cbe1f47](https://github.com/VforVitorio/marginalia/commit/cbe1f478a4400bc9be7e50b357aa0d2338d93a24))
-* **jobs:** reconcile stop and resume state ([4ddf840](https://github.com/VforVitorio/marginalia/commit/4ddf840472cdbf15bf5c9ced627aaf226f70b0ab))
-* **jobs:** reconcile stop and resume state ([845247c](https://github.com/VforVitorio/marginalia/commit/845247cd0679f79f5c7872964d39eee13f4fc72f))
-* **jobs:** reconcile stop and resume state ([953b25c](https://github.com/VforVitorio/marginalia/commit/953b25c652e7f9ea68d9d2963141bbe07b66bb0e))
-* **ocr:** reject incomplete provider streams ([99c1fad](https://github.com/VforVitorio/marginalia/commit/99c1fad835ae1581cd4b31f30e8d1d268cc7e294))
-* **ocr:** reject incomplete provider streams ([c767826](https://github.com/VforVitorio/marginalia/commit/c767826ff3f542f44aa2a91fd9d95c205c9c32a2))
-* **review:** compare saved text for every manual edit ([8e767b8](https://github.com/VforVitorio/marginalia/commit/8e767b8a9fee04cb53ca2f1d972964dfd5d748bc))
-* **review:** preserve edits across review navigation ([070c898](https://github.com/VforVitorio/marginalia/commit/070c898baa5903c00f805a96fc519d985383b9f5))
-* **review:** reject stale page edits ([29adc02](https://github.com/VforVitorio/marginalia/commit/29adc02fb563d1c203916cd972495894582fae94))
-* **storage:** serialize job record writes ([4861b3e](https://github.com/VforVitorio/marginalia/commit/4861b3ec9bf5732c7e546f9e546a3968f3812ac2))
-* **storage:** serialize job record writes ([8d236c6](https://github.com/VforVitorio/marginalia/commit/8d236c64f17170c4bca6066f546ac219b844b6f9))
-
-
-### Performance Improvements
-
-* Measured bundle change. The cold Import screen loads 57.7% fewer JavaScript bytes (794,964 to 336,440); gzip falls 55.8% (244,002 to 107,849). Review and Export load on demand. The complete import-to-export path transfers about 0.25% more bytes (0.68% more gzip), and no end-to-end OCR time reduction was measured.
-
-* **frontend:** defer review and export screens ([f695b20](https://github.com/VforVitorio/marginalia/commit/f695b20a124e6e798646416a5459892297773239))
-* **frontend:** defer review and export screens ([bd323c2](https://github.com/VforVitorio/marginalia/commit/bd323c28ff38b150694c66db424f2384a050bb81))
-
-
-### Documentation
-
-* add CITATION.cff, remove KICKOFF, refresh BACKLOG ([2e8c81a](https://github.com/VforVitorio/marginalia/commit/2e8c81a8160743ff59978026ce0570a6aa7c931b))
-* add CITATION.cff, remove the historical KICKOFF brief, refresh BACKLOG ([019133c](https://github.com/VforVitorio/marginalia/commit/019133cb520613b7b395daefb44c8bdf0dd91f39))
-* archive completed OpenSpec changes ([7ceee7a](https://github.com/VforVitorio/marginalia/commit/7ceee7aeb58c561fa4cc3fd37c08da3688919b12))
-* archive completed OpenSpec changes ([5ad3a52](https://github.com/VforVitorio/marginalia/commit/5ad3a529009c7587b03daa9456583b004737ec70))
-* fix stale AGENTS section references ([6fd9773](https://github.com/VforVitorio/marginalia/commit/6fd97737eabf57ef4c5a0771e6bba2d9d9a5da69))
-* fix stale AGENTS section references ([d7684e7](https://github.com/VforVitorio/marginalia/commit/d7684e7d1549ddced86e59b86f75fcf59dbac017))
-* replace claude instructions with agents ([1c124e6](https://github.com/VforVitorio/marginalia/commit/1c124e6c8e70e5711694f7dceb862a35d5daf553))
-* **seo:** enrich llms.txt with install commands + FAQ ([3b40a81](https://github.com/VforVitorio/marginalia/commit/3b40a813a98e4aab861df8048ea47e19eb00ef4c))
-* **seo:** enrich llms.txt with install commands + FAQ ([7cfa734](https://github.com/VforVitorio/marginalia/commit/7cfa734c7591869e316a4262d420e933375bbf3f))
-* **workflow:** document merged branch cleanup ([b3121d0](https://github.com/VforVitorio/marginalia/commit/b3121d0a1bace26e159f2da7275a822c00f71f1c))
-* **workflow:** document merged branch cleanup ([eee6cc6](https://github.com/VforVitorio/marginalia/commit/eee6cc66135a88ff8c26b36f81e5f9573264ed86))
-* **workflow:** replace CLAUDE.md with AGENTS.md ([d0f4dc8](https://github.com/VforVitorio/marginalia/commit/d0f4dc8bb2015f1283f12165b13d8c8921a59b33))
+- No Rust port was included. A synthetic PDF render optimization would save less than 1% end-to-end under a five-second-per-page OCR assumption. This estimate is not a measurement of handwritten OCR latency.
 
 ## [1.2.0](https://github.com/VforVitorio/marginalia/compare/v1.1.4...v1.2.0) (2026-07-08)
 
