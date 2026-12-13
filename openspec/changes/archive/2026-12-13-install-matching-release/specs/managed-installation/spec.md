@@ -1,3 +1,7 @@
+## Purpose
+
+Keep managed installations aligned with a published release while preserving user data and local checkout behavior.
+
 ## ADDED Requirements
 
 ### Requirement: Managed installs use one published release
