@@ -20,10 +20,11 @@ jobs:
   label:
     # A branch push can run CI even when a merge conflict blocks pull request CI.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' && (
       github.event.workflow_run.event == 'pull_request' ||
       (github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_repository.id == github.event.repository.id)
+      github.event.workflow_run.head_repository.id == github.event.repository.id)))
     runs-on: ubuntu-latest
     steps:
       - name: Find open pull requests for this CI run
