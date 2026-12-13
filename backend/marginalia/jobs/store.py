@@ -78,7 +78,9 @@ class JobStore:
     def __init__(self, root: Path = DATA_DIR / "jobs") -> None:
         self._root = root
 
-    def create(self, notebook: Notebook, binding: OCRSelection | None = None) -> JobRecord:
+    def create(
+        self, notebook: Notebook, binding: OCRSelection | None = None, *, status: JobStatus = "pending"
+    ) -> JobRecord:
         """Create a job from a rendered notebook: persist the page images and the initial record."""
         job_id = uuid4().hex
         job_dir = self._job_dir(job_id)
@@ -89,6 +91,7 @@ class JobStore:
             job_id=job_id,
             name=notebook.name,
             source_rel_path=notebook.source_rel_path,
+            status=status,
             pages=[JobPage(index=page.index) for page in notebook.pages],
         )
         if binding is not None:

@@ -129,7 +129,11 @@ def test_ocr_job_requires_a_complete_anthropic_stream(tmp_path, monkeypatch, cla
         data = pdf.tobytes()
 
     with TestClient(app) as client:
-        created = client.post("/api/jobs", files={"file": ("sample.pdf", data, "application/pdf")})
+        created = client.post(
+            "/api/jobs",
+            files={"file": ("sample.pdf", data, "application/pdf")},
+            data={"provider_id": "claude", "model": "claude-sonnet-4-6"},
+        )
         assert created.status_code == 200
         job_url = f"/api/jobs/{created.json()['job_id']}"
         events = client.get(f"{job_url}/stream").text

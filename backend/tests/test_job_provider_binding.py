@@ -14,6 +14,9 @@ from marginalia.jobs.runner import get_runner
 from marginalia.ocr.engine import EngineInfo
 from marginalia.ocr.registry import ProviderSelectionError
 
+_FIRST = {"provider_id": "first", "model": "vision-v1"}
+_ACCOUNT_A = {"provider_id": "account", "model": "vision-v2", "account_id": "registration-a"}
+
 
 class FixtureEngine:
     def __init__(self, provider, model, account_id):
@@ -55,38 +58,116 @@ def _legacy_record(job_id):
     return path, record
 
 
-def test_job_keeps_provider_model_and_account_when_settings_change(catalogue):
+def test_job_uses_importing_tabs_provider_model_and_account_after_global_change(catalogue):
     client = TestClient(app)
-    first = {"provider_id": "account", "model": "vision-v2", "account_id": "registration-a"}
-    assert client.post("/api/providers/select", json=first).status_code == 200
-    upload = client.post("/api/jobs", files=_upload())
+    other_tab = TestClient(app)
+    assert client.post("/api/providers/select", json=_ACCOUNT_A).status_code == 200
+    snapshot = client.get("/api/providers/status").json()
+    shown_provider = next(provider for provider in snapshot["providers"] if provider["id"] == snapshot["active"])
+    visible = {
+        "provider_id": shown_provider["id"],
+        "model": shown_provider["current_model"],
+        "account_id": snapshot["active_account_id"],
+    }
+    assert visible == _ACCOUNT_A
+    assert other_tab.post("/api/providers/select", json=_FIRST).status_code == 200
+    upload = client.post("/api/jobs", files=_upload(), data=visible)
     assert upload.status_code == 200
     job_url = f"/api/jobs/{upload.json()['job_id']}"
     assert client.post(f"{job_url}/stop").status_code == 200
-    assert client.post("/api/providers/select", json={**first, "account_id": "registration-b"}).status_code == 200
+    assert client.post("/api/providers/select", json={**_ACCOUNT_A, "account_id": "registration-b"}).status_code == 200
     assert client.post("/api/providers/select", json={"provider_id": "first"}).status_code == 200
 
-    resumed = client.post(f"{job_url}/resume").json()
-    assert {key: resumed[key] for key in first} == first
+    resumed = client.post(f"{job_url}/resume", json={"expected_binding": visible}).json()
+    assert {key: resumed[key] for key in visible} == visible
     stream = client.get(f"{job_url}/stream")
     assert "account/vision-v2/registration-a" in stream.text
     assert "registration-b" not in stream.text
     assert '"type": "job_done"' in stream.text
 
 
+def test_stale_resume_refuses_a_rebound_job_even_when_it_is_stopped(catalogue, monkeypatch):
+    tab_a = TestClient(app)
+    tab_b = TestClient(app)
+    job_id = tab_a.post("/api/jobs", files=_upload(), data=_FIRST).json()["job_id"]
+    job_url = f"/api/jobs/{job_id}"
+    assert tab_a.post(f"{job_url}/stop").status_code == 200
+    second = _ACCOUNT_A
+    assert tab_b.post(f"{job_url}/resume", json={"expected_binding": _FIRST, "selection": second}).status_code == 200
+    assert tab_b.post(f"{job_url}/stop").status_code == 200
+    before = tab_b.get(job_url).json()
+    assert before["provider_id"] == second["provider_id"]
+    assert before["model"] == second["model"]
+    assert before["account_id"] == second["account_id"]
+
+    def unexpected_engine(*args, **kwargs):
+        pytest.fail("A stale resume must not construct an engine.")
+
+    monkeypatch.setattr("marginalia.ocr.registry.build_engine", unexpected_engine)
+    conflict = tab_a.post(f"{job_url}/resume", json={"expected_binding": _FIRST})
+    assert conflict.status_code == 409
+    assert "OCR selection changed" in conflict.text
+    assert tab_a.get(job_url).json() == before
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_import_without_visible_selection_stays_idle(catalogue, tmp_path, monkeypatch, corrupt):
+    if corrupt:
+        settings = tmp_path / "data" / "settings.json"
+        settings.parent.mkdir()
+        settings.write_text('{"active_provider":"first"', encoding="utf-8")
+    client = TestClient(app)
+    snapshot = client.get("/api/providers/status").json()
+    assert snapshot["settings_readable"] is not corrupt
+    assert snapshot["active"] is None
+
+    def unexpected_engine(*args, **kwargs):
+        pytest.fail("An unbound import must not construct an OCR engine.")
+
+    monkeypatch.setattr("marginalia.ocr.registry.build_engine", unexpected_engine)
+    created = client.post("/api/jobs", files=_upload())
+    assert created.status_code == 200
+    job_url = f"/api/jobs/{created.json()['job_id']}"
+    job = client.get(job_url).json()
+    assert job["provider_id"] is None
+    assert job["status"] == "stopped"
+    assert "page_started" not in client.get(f"{job_url}/stream").text
+
+
+@pytest.mark.parametrize("model", ["", "  ", "vision\nmodel"])
+def test_invalid_import_model_returns_actionable_client_error(catalogue, model):
+    response = TestClient(app).post("/api/jobs", files=_upload(), data={"provider_id": "first", "model": model})
+    assert response.status_code == 422
+    assert "Choose a valid OCR provider and model" in response.text
+    assert not Path("data", "jobs").exists()
+
+
+def test_provider_status_reports_missing_required_account(catalogue):
+    client = TestClient(app)
+    selection = {"provider_id": "account", "model": "vision-v2"}
+    assert client.post("/api/providers/select", json=selection).status_code == 200
+    snapshot = client.get("/api/providers/status").json()
+    assert snapshot["active"] == "account"
+    assert snapshot["active_account_id"] is None
+    assert next(provider for provider in snapshot["providers"] if provider["id"] == "account")["requires_account"]
+    response = client.post("/api/jobs", files=_upload(), data=selection)
+    assert response.status_code == 409
+    assert "needs an account" in response.text
+
+
 def test_missing_provider_or_account_preserves_the_saved_job(catalogue, monkeypatch):
     client = TestClient(app)
     selection = {"provider_id": "account", "model": "vision-v1", "account_id": "registration-a"}
     assert client.post("/api/providers/select", json=selection).status_code == 200
-    job_id = client.post("/api/jobs", files=_upload()).json()["job_id"]
+    job_id = client.post("/api/jobs", files=_upload(), data=selection).json()["job_id"]
     job_url = f"/api/jobs/{job_id}"
     catalogue.write_text(catalogue.read_text(encoding="utf-8").split("\n\n")[0], encoding="utf-8")
-    assert client.post("/api/jobs", files=_upload()).status_code == 409
+    assert client.post("/api/jobs", files=_upload(), data=selection).status_code == 409
     stream = client.get(f"{job_url}/stream")
-    assert "saved OCR provider is unavailable" in stream.text
+    assert "selected OCR provider is unavailable" in stream.text
     assert "page_started" not in stream.text
     assert client.get(job_url).json()["status"] == "stopped"
-    assert client.post(f"{job_url}/resume").status_code == 409
+    assert client.post(f"{job_url}/resume", json={"expected_binding": selection}).status_code == 409
 
     catalogue.write_text(
         '[[providers]]\nid="account"\ndisplay_name="Account"\nkind="cloud"\nrequires_account=true\n', encoding="utf-8"
@@ -97,7 +178,7 @@ def test_missing_provider_or_account_preserves_the_saved_job(catalogue, monkeypa
         raise ProviderSelectionError("Connect the saved account again.")
 
     monkeypatch.setattr("marginalia.ocr.registry.build_engine", disconnected)
-    resumed = client.post(f"{job_url}/resume")
+    resumed = client.post(f"{job_url}/resume", json={"expected_binding": selection})
     assert resumed.status_code == 409
     assert "Connect the saved account again" in resumed.text
     saved = client.get(job_url).json()
@@ -124,19 +205,25 @@ def test_legacy_job_requires_explicit_choice_and_preserves_partial_export(catalo
     assert saved["model"] is None
     assert saved["account_id"] is None
     assert "page_started" not in client.get(f"{job_url}/stream").text
-    assert client.post(f"{job_url}/resume").status_code == 409
+    assert client.post(f"{job_url}/resume", json={"expected_binding": None}).status_code == 409
     copy = client.post(f"{job_url}/export", json={"vault_path": str(tmp_path / "vault"), "strategies": ["mirror"]})
     assert copy.status_code == 200
     partial = Path(copy.json()["written"][0]).read_text(encoding="utf-8")
     assert "Page one saved by user" in partial and "Partial page two" in partial
 
-    assert client.post(f"{job_url}/resume", json={"provider_id": "first", "model": "missing"}).status_code == 409
-    bound = client.post(f"{job_url}/resume", json={"provider_id": "first", "model": "vision-v2"})
+    assert (
+        client.post(
+            f"{job_url}/resume",
+            json={"expected_binding": None, "selection": {"provider_id": "first", "model": "missing"}},
+        ).status_code
+        == 409
+    )
+    bound = client.post(f"{job_url}/resume", json={"expected_binding": None, "selection": _FIRST})
     assert bound.status_code == 200
     assert bound.json()["pages"] == saved["pages"]
-    assert bound.json()["model"] == "vision-v2"
+    assert bound.json()["model"] == "vision-v1"
     stream = client.get(f"{job_url}/stream").text
-    assert "first/vision-v2/None" in stream
+    assert "first/vision-v1/None" in stream
     assert client.get(job_url).json()["pages"][0]["markdown"] == "Page one saved by user"
 
 
@@ -159,7 +246,7 @@ async def test_live_runner_keeps_its_engine_when_reconnecting(catalogue, monkeyp
 
     monkeypatch.setattr("marginalia.ocr.registry.build_engine", PausedEngine)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        job_id = (await client.post("/api/jobs", files=_upload())).json()["job_id"]
+        job_id = (await client.post("/api/jobs", files=_upload(), data=_FIRST)).json()["job_id"]
         job_url = f"/api/jobs/{job_id}"
         initial = asyncio.create_task(client.get(f"{job_url}/stream"))
         await asyncio.wait_for(page_started.wait(), 3)
@@ -167,7 +254,7 @@ async def test_live_runner_keeps_its_engine_when_reconnecting(catalogue, monkeyp
         try:
             catalogue.unlink()
             assert (
-                await client.post(f"{job_url}/resume", json={"provider_id": "first", "model": "vision-v2"})
+                await client.post(f"{job_url}/resume", json={"expected_binding": _FIRST, "selection": _ACCOUNT_A})
             ).status_code == 409
             reconnect = asyncio.create_task(client.get(f"{job_url}/stream"))
             async with asyncio.timeout(3):

@@ -101,12 +101,14 @@ note" mental unit).
 ## 4. FastAPI backend + streaming
 
 The app streams OCR events from `GET /api/jobs/{id}/stream`. A reconnect joins the active runner, or
-starts a new run with the provider and model saved during import. Each job also saves the account
-registration ID when its provider uses one. Pages are saved as they complete.
+starts a new run with the provider and model saved during import. The importing tab sends the provider,
+model, and optional account ID shown in its header as multipart fields on `POST /api/jobs`. If it shows
+no selection, the job starts paused. Pages are saved as they complete.
 
-`POST /api/jobs/{id}/resume` uses that saved selection. An optional body with `provider_id`,
-`model`, and `account_id` sets a new selection for a stopped or failed job before resuming.
-An unfinished job from an earlier release pauses until a selection is confirmed in Review.
+`POST /api/jobs/{id}/resume` requires `expected_binding` with the selection displayed in Review,
+or `null` for an unbound job. An optional `selection` with `provider_id`, `model`, and
+`account_id` can replace that binding on a stopped or failed job. A stale expected binding returns
+HTTP 409. An unfinished job from an earlier release pauses until a selection is confirmed in Review.
 
 **SSE not WebSocket:** the flow is one-way server→client; SSE is simpler, auto-reconnects, and rides plain
 HTTP. **Native `StreamingResponse` not `sse-starlette`:** it covers the case in ~10 lines; add

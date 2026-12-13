@@ -49,6 +49,9 @@ try {
   });
   await page.route(`${jobUrl}/resume`, (route) => {
     resumeCalls += 1;
+    assert.deepEqual(route.request().postDataJSON(), {
+      expected_binding: { provider_id: "fixture", model: "fixture-model", account_id: null },
+    });
     return route.fulfill({ json: { status: "pending", provider_id: "fixture", model: "fixture-model", account_id: null } });
   });
   await page.route(`${jobUrl}/stream`, (route) => {

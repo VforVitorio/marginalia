@@ -3,7 +3,7 @@
  */
 
 import { memo, useCallback, useLayoutEffect, useState } from "react";
-import { pageImageUrl, type OcrSelection, type ProviderStatus, type Settings } from "../api/client";
+import { pageImageUrl, type OcrSelection, type ProviderStatus } from "../api/client";
 import type { StreamPage } from "../lib/sse";
 import { canEditReviewPage, canExportReview } from "../lib/reviewReducer";
 import { ErrorBanner } from "../components/ErrorBanner";
@@ -15,7 +15,8 @@ interface ReviewProps {
   jobId: string;
   jobName: string;
   pageCount: number;
-  settings: Settings | null;
+  selection: OcrSelection | null;
+  needsProviderAccount: boolean;
   providers: ProviderStatus[] | null;
   selectingProvider: boolean;
   onExport: () => void;
@@ -29,7 +30,8 @@ export function Review({
   jobId,
   jobName,
   pageCount,
-  settings,
+  selection,
+  needsProviderAccount,
   providers,
   selectingProvider,
   onExport,
@@ -75,15 +77,6 @@ export function Review({
     return () => onExportReadyChange(false);
   }, [exportReady, onExportReadyChange]);
   const progressText = `${doneCount} / ${pageCount} pages transcribed.`;
-  const selectedProvider = settings?.active_provider
-    ? providers?.find(({ id }) => id === settings.active_provider)
-    : providers?.[0];
-  const selectedModel = settings?.active_model || selectedProvider?.current_model || selectedProvider?.models[0];
-  const selection = selectedProvider?.state === "ready" && selectedModel ? {
-    provider_id: selectedProvider.id,
-    model: selectedModel,
-    account_id: settings?.active_provider_account_id ?? null,
-  } : null;
   const paused = ocrStatus === "stopped" || ocrStatus === "error";
   const canChooseProvider = paused && Boolean(selection && (
     selection.provider_id !== binding?.provider_id || selection.model !== binding?.model ||
@@ -212,6 +205,12 @@ export function Review({
         >
           Continue with {providerName(selection)} · {selection.model}
         </button>
+      )}
+      {paused && needsProviderAccount && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className="btn-secondary" disabled>Continue with selected provider</button>
+          <p className="text-sm text-secondary">Choose an account in the provider menu to continue.</p>
+        </div>
       )}
       {Array.from(pageSaves, ([index, save]) => {
         if (save.type !== "error") return null;

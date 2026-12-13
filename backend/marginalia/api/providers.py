@@ -27,6 +27,7 @@ from marginalia.config import (
     has_pending_api_key_migration,
     load_providers,
     load_settings,
+    load_settings_snapshot,
     provider_key_name,
     resolve_provider_credentials,
     save_settings,
@@ -102,12 +103,17 @@ async def providers_status() -> ProvidersStatusOut:
     unreachable cloud key, sequential probing sums every provider's timeout; concurrent probing
     bounds the worst case to the single slowest probe.
     """
-    settings = load_settings()
+    settings, settings_readable = load_settings_snapshot()
     providers = load_providers()
     statuses = await asyncio.gather(
         *(asyncio.to_thread(_provider_status, provider, settings) for provider in providers)
     )
-    return ProvidersStatusOut(providers=list(statuses))
+    return ProvidersStatusOut(
+        providers=list(statuses),
+        active=settings.active_provider,
+        active_account_id=settings.active_provider_account_id,
+        settings_readable=settings_readable,
+    )
 
 
 def _provider_status(provider: ProviderConfig, settings: Settings) -> ProviderStatus:
@@ -124,6 +130,7 @@ def _provider_status(provider: ProviderConfig, settings: Settings) -> ProviderSt
             models=models,
             state=state,
             hint=hint,
+            requires_account=provider.requires_account,
         )
 
     if provider.kind == "cloud":

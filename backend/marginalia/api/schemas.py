@@ -5,6 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from marginalia.jobs.store import JobStatus
+from marginalia.ocr.engine import OCRSelection
 from marginalia.structure.mapper import Strategy
 
 
@@ -52,12 +53,16 @@ class ProviderStatus(BaseModel):
     current_model: str | None
     state: str
     hint: str
+    requires_account: bool = False
 
 
 class ProvidersStatusOut(BaseModel):
     """Live status for every configured provider."""
 
     providers: list[ProviderStatus]
+    active: str | None = None
+    active_account_id: str | None = None
+    settings_readable: bool = True
 
 
 class SelectProvider(BaseModel):
@@ -120,6 +125,15 @@ class JobOut(BaseModel):
     provider_id: str | None = None
     model: str | None = None
     account_id: str | None = None
+
+
+class ResumeJobBody(BaseModel):
+    """Resume the displayed binding or replace it with an explicit selection."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_binding: OCRSelection | None
+    selection: OCRSelection | None = None
 
 
 class PageEdit(BaseModel):

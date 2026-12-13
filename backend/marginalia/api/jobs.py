@@ -12,6 +12,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from marginalia.api.deps import get_store
@@ -24,6 +25,7 @@ from marginalia.api.schemas import (
     JobOut,
     JobPageOut,
     PageEdit,
+    ResumeJobBody,
     ScannedPdfOut,
     ScanOut,
 )
@@ -41,7 +43,7 @@ from marginalia.ingest.scan import scan_pdfs
 from marginalia.jobs.runner import get_runner, stop_runner, tail_job
 from marginalia.jobs.store import JOB_ID_PATTERN, JobRecord, JobResumeConflictError, JobStore, PageEditConflictError
 from marginalia.ocr.engine import OCRSelection, has_ocr_model
-from marginalia.ocr.registry import ProviderSelectionError, engine_for_selection, selected_binding
+from marginalia.ocr.registry import ProviderSelectionError, engine_for_selection, provider_for_selection
 from marginalia.structure.mapper import NoteSource
 
 router = APIRouter()
@@ -70,17 +72,30 @@ def scan() -> ScanOut:
 async def create_job(
     file: UploadFile | None = File(default=None),
     rel_path: str | None = Form(default=None),
+    provider_id: str | None = Form(default=None),
+    model: str | None = Form(default=None),
+    account_id: str | None = Form(default=None),
     store: JobStore = Depends(get_store),
 ) -> CreateJobOut:
     """Create a job from an uploaded PDF (``file``) or a scanned one (``rel_path``)."""
-    try:
-        binding = await run_in_threadpool(selected_binding)
-    except ProviderSelectionError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from None
+    binding = await run_in_threadpool(_import_binding, provider_id, model, account_id)
     notebook = await _notebook_from_request(file, rel_path)
     # BE-05: store.create writes every page PNG + job.json; off the loop so it can't stall live SSE streams.
-    record = await run_in_threadpool(store.create, notebook, binding)
+    record = await run_in_threadpool(store.create, notebook, binding, status="pending" if binding else "stopped")
     return CreateJobOut(job_id=record.job_id, name=record.name, pages=len(record.pages))
+
+
+def _import_binding(provider_id: str | None, model: str | None, account_id: str | None) -> OCRSelection | None:
+    if provider_id is None and model is None and account_id is None:
+        return None
+    try:
+        binding = OCRSelection.model_validate({"provider_id": provider_id, "model": model, "account_id": account_id})
+        provider_for_selection(binding.provider_id, binding.account_id)
+    except ValidationError:
+        raise HTTPException(status_code=422, detail="Choose a valid OCR provider and model before importing.") from None
+    except ProviderSelectionError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    return binding
 
 
 @router.get("/jobs/{job_id}")
@@ -117,21 +132,25 @@ async def stop_job(job_id: str, store: JobStore = Depends(get_store)) -> JobOut:
 
 
 @router.post("/jobs/{job_id}/resume")
-async def resume_job(job_id: str, binding: OCRSelection | None = None, store: JobStore = Depends(get_store)) -> JobOut:
+async def resume_job(job_id: str, body: ResumeJobBody, store: JobStore = Depends(get_store)) -> JobOut:
     """Allow the stream to start OCR again for a stopped or failed job."""
     record = _load_or_404(store, job_id, for_review=True)
+    if body.expected_binding != record.binding:
+        raise HTTPException(status_code=409, detail="The job's OCR selection changed. Review it before resuming.")
     if record.status == "done":
-        if binding is not None:
+        if body.selection is not None:
             raise HTTPException(status_code=409, detail="This OCR job is already complete.")
         return _job_out(record)
     _require_idle_job(record)
-    selection = binding or record.binding
+    if body.selection is not None and record.status == "pending":
+        raise HTTPException(status_code=409, detail="Stop OCR before changing its provider or model.")
+    selection = body.selection or record.binding
     if selection is None:
         raise HTTPException(status_code=409, detail="Choose a provider and model before resuming this job.")
     try:
-        await run_in_threadpool(_validate_resume_selection, selection, check_model=binding is not None)
+        await run_in_threadpool(_validate_resume_selection, selection, check_model=body.selection is not None)
         _require_idle_job(record)
-        resumed = store.resume(record, binding)
+        resumed = store.resume(record, body.selection)
     except (JobResumeConflictError, ProviderSelectionError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from None
     return _job_out(resumed)

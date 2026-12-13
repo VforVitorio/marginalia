@@ -8,7 +8,7 @@ Keep each OCR job tied to the provider, model, and account selected for that job
 
 ### Requirement: Bind a new job to its selected OCR provider
 
-When an OCR job is created, the application SHALL save the selected provider and model with the job. For account-based providers, it SHALL also save the selected account registration ID. The binding SHALL NOT contain credentials.
+When an OCR job is created, the application SHALL save the provider and model displayed by the importing tab. For account-based providers, it SHALL save that tab's selected account registration ID. The binding SHALL NOT contain credentials or use a global default.
 
 #### Scenario: Create a job with a selected provider
 
@@ -20,6 +20,22 @@ When an OCR job is created, the application SHALL save the selected provider and
 
 - **WHEN** the user changes provider, model, or account settings after creating a job
 - **THEN** the existing job continues to use its saved provider, model, and account
+
+#### Scenario: Another tab changes settings before an import
+
+- **WHEN** one tab changes the selected provider and another tab imports a PDF while showing the earlier selection
+- **THEN** the job records the provider, model, and account shown in the importing tab
+
+#### Scenario: Import without a visible OCR selection
+
+- **WHEN** the importing tab has no visible provider and model
+- **THEN** the app stores the PDF as an unbound job and keeps OCR idle
+- **AND** unreadable settings do not supply a default provider
+
+#### Scenario: Import with an invalid selection
+
+- **WHEN** the request specifies a provider but the model is blank or the submitted selection is invalid
+- **THEN** the API returns an actionable client error and does not start OCR
 
 ### Requirement: Resume an OCR job with its saved binding
 
@@ -36,6 +52,12 @@ The application SHALL build reconnects, retries, and resumed OCR runs using the 
 - **THEN** OCR does not start and the job remains resumable
 - **AND** the interface explains that the saved selection must be restored or explicitly changed
 
+#### Scenario: Resume with a stale binding
+
+- **WHEN** Review submits a resume request using the binding it displayed before another tab rebound the job
+- **THEN** the API returns HTTP 409 without changing the saved selection or starting OCR
+- **AND** Review refreshes and shows the latest binding before another action
+
 ### Requirement: Require an explicit provider choice for legacy jobs
 
 An older job without a saved provider binding SHALL NOT automatically resume unfinished pages with the current global provider. The application SHALL require an explicit provider and model choice before resuming OCR, while preserving saved page text, edits, and completed pages.
@@ -51,6 +73,11 @@ An older job without a saved provider binding SHALL NOT automatically resume unf
 - **WHEN** the user confirms a provider and model for a legacy job
 - **THEN** the application saves that binding before OCR starts
 - **AND** preserves the job's completed pages and saved edits
+
+#### Scenario: An account-based provider has no selected account
+
+- **WHEN** Review shows a replacement provider that requires an account and none is selected
+- **THEN** its Continue action stays disabled and the interface asks the user to select an account
 
 #### Scenario: Export a fully completed legacy job
 

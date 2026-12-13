@@ -202,7 +202,7 @@ export function useReviewJob(jobId: string) {
     setPendingAction("resume");
     setStreamError(null);
     try {
-      const job = await resumeJob(jobId, selection);
+      const job = await resumeJob(jobId, binding, selection);
       setBinding(savedSelection(job));
       if (job.status === "done") {
         applySnapshot({ type: "job_snapshot", pages: savedPages(job.pages) });
@@ -212,6 +212,16 @@ export function useReviewJob(jobId: string) {
       }
     } catch (err) {
       setStreamError(err instanceof Error ? err.message : "Couldn't resume OCR.");
+      if (err instanceof ApiError && err.status === 409) {
+        try {
+          const current = await getJob(jobId);
+          setBinding(savedSelection(current));
+          applySnapshot({ type: "job_snapshot", pages: savedPages(current.pages) });
+          setOcrStatus(current.status === "pending" || current.status === "running" ? "disconnected" : current.status);
+        } catch {
+          setLoadError("Couldn't refresh this job. Reload it before resuming OCR.");
+        }
+      }
     } finally {
       setPendingAction(null);
     }

@@ -6,8 +6,10 @@ Marginalia currently resolves the active OCR provider when a job stream opens, w
 
 ## What Changes
 
-- Save the provider, model, and account registration ID with each new OCR job.
+- Save the provider, model, and account registration ID displayed in the tab that imports the PDF.
+- Keep imports without a provider selection paused.
 - Build reconnects and retries from the job's saved selection rather than global settings.
+- Reject stale resume requests after another tab changes the job's selection.
 - Stop automatically resuming legacy jobs with unfinished pages when their original provider is unknown; require an explicit provider choice while preserving their saved pages and edits.
 - Fail clearly when a saved provider or account is unavailable instead of choosing the first configured provider.
 

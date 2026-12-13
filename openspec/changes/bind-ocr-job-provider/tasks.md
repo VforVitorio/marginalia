@@ -3,7 +3,7 @@
 ## 1. Persist the provider selection
 
 - [x] 1.1 Add nullable provider, model, and account registration fields to job records and responses; verify v1.3 job JSON loads unchanged.
-- [x] 1.2 Snapshot the effective selected provider/model/account when creating a job; verify no-secret metadata is written before the first OCR request.
+- [x] 1.2 Send the visible provider/model/account with imports; verify cross-tab changes, missing or corrupt settings, and invalid selections cannot silently redirect OCR.
 
 ## 2. Resolve engines from job records
 
@@ -13,11 +13,11 @@
 
 ## 3. Bind legacy jobs explicitly
 
-- [x] 3.1 Accept an optional explicit binding on the resume API; verify it rejects running jobs and validates provider/model/account IDs.
-- [x] 3.2 Show Review a Continue with provider action for unbound legacy jobs; verify completed legacy jobs remain reviewable and exportable without a provider.
+- [x] 3.1 Require the client-observed binding for resume and allow a deliberate rebind while idle; verify stale requests and requests during OCR return a conflict.
+- [x] 3.2 Refresh Review after a resume conflict and disable Continue for account providers without a selected account; verify completed legacy jobs still export.
 - [x] 3.3 Verify binding an old job preserves completed pages, edited text, and partial export contents.
 
 ## 4. Integrate and document
 
-- [x] 4.1 Update architecture/API documentation and test the actual PDF import, reload, resume, provider switch, Review, and Markdown export path in Chromium.
+- [x] 4.1 Update architecture/API documentation and verify the cross-tab PDF import, reload, resume, provider switch, Review, and Markdown export path in desktop and mobile Chromium.
 - [x] 4.2 Run backend and frontend required checks and strict OpenSpec validation.

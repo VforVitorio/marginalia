@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Literal, Protocol, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 EngineKind = Literal["local", "cloud"]
 
@@ -28,6 +28,13 @@ class OCRSelection(BaseModel):
     provider_id: str = Field(min_length=1, max_length=128)
     model: str = Field(min_length=1, max_length=512)
     account_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,128}$")
+
+    @field_validator("provider_id", "model")
+    @classmethod
+    def reject_control_characters(cls, identifier: str) -> str:
+        if not identifier.isprintable():
+            raise ValueError("Provider and model identifiers must be printable.")
+        return identifier
 
 
 def has_ocr_model(provider_id: str, selected: str, models: list[str]) -> bool:

@@ -53,10 +53,14 @@ export interface ProviderStatus {
   current_model: string | null;
   state: ProviderState;
   hint: string;
+  requires_account: boolean;
 }
 
 export interface ProvidersStatusResponse {
   providers: ProviderStatus[];
+  active: string | null;
+  active_account_id: string | null;
+  settings_readable: boolean;
 }
 
 export interface ScannedPdf {
@@ -305,24 +309,29 @@ export async function scanFolder(): Promise<ScanResponse> {
  * with the correct boundary. The backend accepts either a `file` or a `rel_path`
  * form field.
  */
-async function postJobForm(form: FormData): Promise<JobCreated> {
+async function postJobForm(form: FormData, selection: OcrSelection | null): Promise<JobCreated> {
+  if (selection) {
+    form.set("provider_id", selection.provider_id);
+    form.set("model", selection.model);
+    if (selection.account_id) form.set("account_id", selection.account_id);
+  }
   // No Content-Type header — fetch must set it with the multipart boundary.
   const response = await apiFetchRaw("/api/jobs", { method: "POST", body: form });
   return response.json() as Promise<JobCreated>;
 }
 
 /** Create a job from a file upload (drag-and-drop / file picker). */
-export async function createJobFromFile(file: File): Promise<JobCreated> {
+export async function createJobFromFile(file: File, selection: OcrSelection | null): Promise<JobCreated> {
   const form = new FormData();
   form.append("file", file);
-  return postJobForm(form);
+  return postJobForm(form, selection);
 }
 
 /** Create a job from a scanned PDF (rel_path returned by GET /api/scan). */
-export async function createJobFromScan(relPath: string): Promise<JobCreated> {
+export async function createJobFromScan(relPath: string, selection: OcrSelection | null): Promise<JobCreated> {
   const form = new FormData();
   form.append("rel_path", relPath);
-  return postJobForm(form);
+  return postJobForm(form, selection);
 }
 
 export async function getJob(jobId: string): Promise<JobState> {
@@ -335,10 +344,14 @@ export async function stopJob(jobId: string): Promise<JobState> {
 }
 
 /** Allow the stream to restart a stopped or failed OCR job. */
-export async function resumeJob(jobId: string, selection?: OcrSelection): Promise<JobState> {
+export async function resumeJob(
+  jobId: string,
+  expectedBinding: OcrSelection | null,
+  selection?: OcrSelection,
+): Promise<JobState> {
   return apiFetch<JobState>(`/jobs/${jobId}/resume`, {
     method: "POST",
-    body: selection ? JSON.stringify(selection) : undefined,
+    body: JSON.stringify({ expected_binding: expectedBinding, selection }),
   });
 }
 

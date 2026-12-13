@@ -19,6 +19,8 @@ from marginalia.config import CLOUD_MODELS
 from marginalia.credentials import CredentialStoreUnavailable
 from marginalia.ocr.engine import EngineInfo
 
+_FAKE_SELECTION = {"provider_id": "fake", "model": "m"}
+
 
 class _FakeEngine:
     info = EngineInfo(id="fake", display_name="Fake", kind="local", current_model="m")
@@ -73,7 +75,9 @@ def test_full_api_flow(tmp_path, monkeypatch) -> None:
     vault = str(tmp_path / "vault")
     assert client.put("/api/settings", json={"vault_path": vault}).json()["vault_path"] == vault
 
-    created = client.post("/api/jobs", files={"file": ("notes.pdf", _one_page_pdf(), "application/pdf")}).json()
+    created = client.post(
+        "/api/jobs", files={"file": ("notes.pdf", _one_page_pdf(), "application/pdf")}, data=_FAKE_SELECTION
+    ).json()
     job_id = created["job_id"]
     assert created["pages"] == 1
 
@@ -125,7 +129,9 @@ def test_loose_upload_exports_under_target_dir(tmp_path, monkeypatch) -> None:
     _use_fake_engine(monkeypatch)
     client = TestClient(app)
     vault = str(tmp_path / "vault")
-    job_id = client.post("/api/jobs", files={"file": ("memo.pdf", _one_page_pdf(), "application/pdf")}).json()["job_id"]
+    job_id = client.post(
+        "/api/jobs", files={"file": ("memo.pdf", _one_page_pdf(), "application/pdf")}, data=_FAKE_SELECTION
+    ).json()["job_id"]
     assert '"type": "job_done"' in client.get(f"/api/jobs/{job_id}/stream").text
     written = client.post(
         f"/api/jobs/{job_id}/export",
@@ -833,7 +839,9 @@ def test_ocr_stream_with_fake_engine(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     _use_fake_engine(monkeypatch)
     client = TestClient(app)
-    job_id = client.post("/api/jobs", files={"file": ("n.pdf", _one_page_pdf(), "application/pdf")}).json()["job_id"]
+    job_id = client.post(
+        "/api/jobs", files={"file": ("n.pdf", _one_page_pdf(), "application/pdf")}, data=_FAKE_SELECTION
+    ).json()["job_id"]
     body = client.get(f"/api/jobs/{job_id}/stream").text
     assert "page_started" in body
     assert "transcribed" in body
@@ -862,7 +870,9 @@ async def test_running_export_is_rejected_and_confirmed_stop_exports_saved_prefi
         httpx.AsyncClient(transport=transport, base_url="http://test") as client,
         httpx.AsyncClient(transport=transport, base_url="http://test") as stale_tab,
     ):
-        created = await client.post("/api/jobs", files={"file": ("n.pdf", _one_page_pdf(), "application/pdf")})
+        created = await client.post(
+            "/api/jobs", files={"file": ("n.pdf", _one_page_pdf(), "application/pdf")}, data=_FAKE_SELECTION
+        )
         job_url = f"/api/jobs/{created.json()['job_id']}"
         vault = tmp_path / "vault"
         export_body = {"vault_path": str(vault), "strategies": ["mirror"]}
@@ -902,7 +912,7 @@ async def test_running_export_is_rejected_and_confirmed_stop_exports_saved_prefi
         assert stale_state["status"] == "stopped"
         assert stale_state["pages"][0]["done"] is False
         edit = {"markdown": "stale tab edit", "expected_done": False, "expected_text": "saved partial prefix"}
-        resumed = await client.post(f"{job_url}/resume")
+        resumed = await client.post(f"{job_url}/resume", json={"expected_binding": _FAKE_SELECTION})
         assert resumed.json()["status"] == "pending"
         assert (await stale_tab.put(f"{job_url}/pages/1", json=edit)).status_code == 409
 
@@ -939,7 +949,9 @@ async def test_failed_job_keeps_saved_correction_until_explicit_retry(tmp_path, 
     engine = FailOnceEngine()
     _use_fake_engine(monkeypatch, engine)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        created = await client.post("/api/jobs", files={"file": ("error.pdf", _one_page_pdf(), "application/pdf")})
+        created = await client.post(
+            "/api/jobs", files={"file": ("error.pdf", _one_page_pdf(), "application/pdf")}, data=_FAKE_SELECTION
+        )
         job_url = f"/api/jobs/{created.json()['job_id']}"
         failed = await client.get(f"{job_url}/stream")
         assert '"type": "error"' in failed.text
@@ -956,7 +968,9 @@ async def test_failed_job_keeps_saved_correction_until_explicit_retry(tmp_path, 
         assert engine.calls == 1
         assert (await client.get(job_url)).json()["status"] == "error"
 
-        assert (await client.post(f"{job_url}/resume")).json()["status"] == "pending"
+        assert (await client.post(f"{job_url}/resume", json={"expected_binding": _FAKE_SELECTION})).json()[
+            "status"
+        ] == "pending"
         retried = await client.get(f"{job_url}/stream")
         assert '"type": "job_done"' in retried.text
         assert engine.calls == 2
@@ -978,7 +992,9 @@ async def test_edit_started_on_incomplete_page_conflicts_if_ocr_finishes_before_
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as ocr_tab,
         httpx.AsyncClient(transport=httpx.ASGITransport(app=hold_put), base_url="http://test") as editing_tab,
     ):
-        created = await ocr_tab.post("/api/jobs", files={"file": ("note.pdf", _one_page_pdf(), "application/pdf")})
+        created = await ocr_tab.post(
+            "/api/jobs", files={"file": ("note.pdf", _one_page_pdf(), "application/pdf")}, data=_FAKE_SELECTION
+        )
         job_url = f"/api/jobs/{created.json()['job_id']}"
         assert (await ocr_tab.post(f"{job_url}/stop")).json()["status"] == "stopped"
         draft = (await editing_tab.get(job_url)).json()["pages"][0]
@@ -996,7 +1012,9 @@ async def test_edit_started_on_incomplete_page_conflicts_if_ocr_finishes_before_
 
         try:
             await asyncio.wait_for(put_arrived.wait(), timeout=3)
-            assert (await ocr_tab.post(f"{job_url}/resume")).json()["status"] == "pending"
+            assert (await ocr_tab.post(f"{job_url}/resume", json={"expected_binding": _FAKE_SELECTION})).json()[
+                "status"
+            ] == "pending"
             assert '"type": "job_done"' in (await ocr_tab.get(f"{job_url}/stream")).text
         finally:
             release_put.set()
@@ -1024,7 +1042,9 @@ async def test_second_edit_from_same_snapshot_is_rejected(tmp_path, monkeypatch,
         httpx.AsyncClient(transport=transport, base_url="http://test") as first_tab,
         httpx.AsyncClient(transport=transport, base_url="http://test") as second_tab,
     ):
-        created = await first_tab.post("/api/jobs", files={"file": ("note.pdf", _one_page_pdf(), "application/pdf")})
+        created = await first_tab.post(
+            "/api/jobs", files={"file": ("note.pdf", _one_page_pdf(), "application/pdf")}, data=_FAKE_SELECTION
+        )
         job_url = f"/api/jobs/{created.json()['job_id']}"
         page_url = f"{job_url}/pages/1"
         if completed:

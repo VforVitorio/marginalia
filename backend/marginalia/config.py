@@ -190,12 +190,18 @@ def migrate_legacy_api_keys(path: Path = SETTINGS_PATH) -> None:
 
 def load_settings(path: Path = SETTINGS_PATH) -> Settings:
     """Read settings. Use defaults until an unreadable or damaged file can be recovered."""
+    settings, _ = load_settings_snapshot(path)
+    return settings
+
+
+def load_settings_snapshot(path: Path = SETTINGS_PATH) -> tuple[Settings, bool]:
+    """Return settings and distinguish a missing file from an unreadable file."""
     try:
         settings, _ = _read_settings_file(path)
     except SettingsFileError:
         logger.warning("Could not load settings.json. Using defaults without modifying the file.")
-        return Settings()
-    return settings
+        return Settings(), False
+    return settings, True
 
 
 def save_settings(settings: Settings, path: Path = SETTINGS_PATH) -> None:

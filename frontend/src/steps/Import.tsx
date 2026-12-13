@@ -19,6 +19,7 @@ import {
   getScanFolderSuggestions,
   scanFolder,
   updateSettings,
+  type OcrSelection,
   type ScannedPdf,
 } from "../api/client";
 import { ErrorBanner } from "../components/ErrorBanner";
@@ -26,10 +27,11 @@ import { Spinner } from "../components/Spinner";
 import { SuggestionChips } from "../components/SuggestionChips";
 
 interface ImportProps {
+  selection: OcrSelection | null;
   onJobCreated: (jobId: string, jobName: string, pageCount: number) => void;
 }
 
-export function Import({ onJobCreated }: ImportProps) {
+export function Import({ selection, onJobCreated }: ImportProps) {
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,7 +63,7 @@ export function Import({ onJobCreated }: ImportProps) {
     setUploading(true);
     setError(null);
     try {
-      const job = await createJobFromFile(file);
+      const job = await createJobFromFile(file, selection);
       onJobCreated(job.job_id, job.name, job.pages);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed.");
@@ -113,7 +115,7 @@ export function Import({ onJobCreated }: ImportProps) {
     setUploading(true);
     setError(null);
     try {
-      const job = await createJobFromScan(pdf.rel_path);
+      const job = await createJobFromScan(pdf.rel_path, selection);
       onJobCreated(job.job_id, job.name, job.pages);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not open notebook.");
