@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.3.0](https://github.com/VforVitorio/marginalia/compare/v1.2.0...v1.3.0) (2026-12-12)
+
+### Highlights
+
+- OCR jobs can be stopped, resumed and restored after a reload. Provider failures remain incomplete until an explicit retry. Stale or delayed edits now return HTTP 409 rather than silently replacing newer text.
+- Export preflights destinations, preserves Obsidian edits, fingerprints generated notes and detects unsafe symlinks. Existing notes without a verifiable fingerprint now return a conflict instead of being overwritten.
+- The initial Import screen loads **57.7% fewer JavaScript bytes**, from 794,964 to 336,440. Gzip bytes fall **55.8%**, from 244,002 to 107,849. Review and Export load only when opened. The full import-to-export path transfers about 0.25% more bytes (0.68% more gzip); no end-to-end OCR time reduction was measured.
+- Python and frontend dependencies were refreshed, and CodeQL, OSV-Scanner and dependency audits passed.
+- Contributor workflow now uses `dev`, OpenSpec and shared `AGENTS.md` guidance.
+
+### Engineering note
+
+- No Rust port was included. A synthetic PDF render optimization would save less than 1% end-to-end under a five-second-per-page OCR assumption. This estimate is not a measurement of handwritten OCR latency.
+
 ## [1.2.0](https://github.com/VforVitorio/marginalia/compare/v1.1.4...v1.2.0) (2026-07-08)
 
 
