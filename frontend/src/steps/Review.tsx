@@ -132,7 +132,7 @@ export function Review({
     <div className="flex flex-col gap-4 w-full">
       {/* Header row */}
       <div className="flex items-center gap-4 flex-wrap">
-        <div className="flex-1 min-w-0">
+        <div className="min-w-0 basis-full sm:flex-1">
           <h2 className="font-serif text-lg font-medium text-primary truncate">{jobName}</h2>
           <p className="text-xs text-muted mt-0.5" role="status">
             {statusText}
