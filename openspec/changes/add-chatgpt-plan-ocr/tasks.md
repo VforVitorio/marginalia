@@ -25,6 +25,6 @@
 
 ## 5. Integrate and verify
 
-- [ ] 5.1 Add provider-picker account, preview, first-use consent, usage-limit, and recovery states; verify keyboard use and that ChatGPT never shows the generic API-key input.
+- [ ] 5.1 Add provider-picker account, preview, first-use consent, usage-limit, and recovery states; display the job-bound account label in Review; verify keyboard use and that ChatGPT never shows the generic API-key input.
 - [ ] 5.2 Run backend and frontend required checks, then exercise the real app from PDF import through a deterministic local OAuth/Responses fixture, Review reload, and Markdown export; verify job resume stays bound to its original account and model.
 - [ ] 5.3 Attempt one real account sign-in and handwritten PDF page only when the user session is available; record it as unverified if no live account test is completed.

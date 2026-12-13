@@ -162,6 +162,12 @@ The interface SHALL identify when OCR uses the user's ChatGPT plan and provide a
 - **AND** links to ChatGPT usage settings
 - **AND** does not repeat the confirmation on later sign-ins
 
+#### Scenario: An OCR job uses a different account from the global selection
+
+- **WHEN** a job is bound to one ChatGPT registration and the active account changes in settings
+- **THEN** Review continues to display the account label bound to that job
+- **AND** does not imply that the job is using the newly selected account
+
 #### Scenario: The user's ChatGPT usage limit is reached
 
 - **WHEN** the Responses API returns a ChatGPT plan usage-limit error
