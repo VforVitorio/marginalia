@@ -63,13 +63,13 @@ SSE, the vault, or FastAPI. That ignorance is the boundary that makes it testabl
   - Ollama → `http://localhost:11434/v1`
   - LM Studio → `http://localhost:1234/v1`
   - Gemini → `https://generativelanguage.googleapis.com/v1beta/openai/` + the free-tier API key.
-- **`AgentSDKEngine`** — Claude via `claude-agent-sdk`, authenticated by the Claude Code session
-  (subscription, **no API key**). Behind the same `OCREngine`.
+- **`AnthropicEngine`** sends a PNG content block to the public Anthropic Messages API using
+  the user's Anthropic API key. It consumes Claude's text events and requires a successful
+  `message_stop` before completing a page.
 
-**Rejected:** a `transcribe_notebook(pdf)` method (puts rendering + orchestration + persistence inside the
-engine → untestable and coupled). A non-streaming method (breaks live review). A client per provider
-(triples the surface for a difference that is a URL). Claude over a paid API key (the brief wants the
-subscription).
+The job runner keeps PDF rendering and persistence outside the adapters. That allows both adapters
+to stream individual pages through the same job lifecycle.
+
 
 ## 3. Seam 2 — `StructureMapper` (Scribe → Obsidian hierarchy)
 
@@ -123,10 +123,13 @@ settings (vault path, active provider/model, strategies) live in `data/settings.
 
 ## 7. Configuration
 
-`providers.toml` (gitignored; `providers.example.toml` committed) = **provider catalogue + secrets**
-(base_urls, Gemini API key). `data/settings.json` = **day-to-day choices** the UI sets (vault path, active
-provider/model, strategies). This honors "the user never edits config for daily use": `providers.toml` is
-seed/credentials, not touched to use the app.
+`providers.toml` defines the provider catalogue. It is ignored by Git and can hold manually configured API
+keys when the operating system credential store is unavailable. The UI saves new keys in Windows
+Credential Manager, macOS Keychain, or Linux Secret Service. Each Marginalia installation uses its own
+credential namespace. An existing UI key takes precedence over a key in `providers.toml`.
+`data/settings.json` holds the vault path, active provider and model, and export strategies. On upgrade,
+legacy UI keys move into the operating system store on startup. If migration fails, the original keys
+remain on disk for another attempt. The settings API never returns them.
 
 ## 8. Serving model
 
@@ -144,14 +147,15 @@ background state for a flow where the import is triggered by hand anyway. The ba
 
 ```
 backend/marginalia/
-├── config.py            # load providers.toml + data/settings.json → Settings (Pydantic v2)
+├── config.py            # settings, provider catalogue, and key migration
+├── credentials.py       # access the user's operating system credential store
 ├── ingest/
 │   ├── pdf.py           # PyMuPDF: PDF → per-page PNGs; Notebook/Page models
 │   └── scan.py          # list PDFs under the root folder, preserving relative path
 ├── ocr/
 │   ├── engine.py        # OCREngine Protocol + EngineInfo dataclass  (SEAM)
 │   ├── openai_compat.py # OpenAICompatEngine (Ollama / LM Studio / Gemini)
-│   ├── agent_sdk.py     # AgentSDKEngine (Claude via subscription)
+│   ├── anthropic.py    # Claude image OCR via Anthropic Messages
 │   ├── registry.py      # build the active engine from settings; list providers
 │   └── prompts.py       # handwriting-OCR prompt(s)
 ├── models_admin.py      # list/pull/load models via the Ollama & LM Studio HTTP APIs
@@ -183,11 +187,9 @@ backend/marginalia/
 
 ## 11. Risks and mitigations
 
-1. **Claude subscription auth (Agent SDK)** — a hard requirement (cloud "both guaranteed"). Outside the
-   authenticated Claude Code environment there is no API key and calls fail. *Mitigation:* the backend
-   probes auth at startup and exposes the state in the UI; the `OCREngine` seam lets Gemini/local cover the
-   job; develop inside the authenticated environment. If auth won't cooperate, flag it before calling
-   cloud-Claude done.
+1. **Claude API access** requires an Anthropic API key and a model available to its workspace. The
+   model probe checks access without transcribing a page. Uploading a page can consume API credits
+   through the user's Anthropic account.
 2. **Handwriting OCR quality** — hard handwriting or small local models transcribe poorly. *Mitigation:*
    the review UI is the safety net (edit before export) + a per-page "re-OCR in the cloud" button + a tuned
    prompt + high-DPI rendering.

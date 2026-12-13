@@ -71,7 +71,7 @@ const STEPS: StepContent[] = [
           />
           <OptionCard
             label="Cloud"
-            description="Claude (Anthropic subscription) or Gemini (free-tier key) — highest accuracy on messy handwriting. Requires an internet connection and your credentials."
+            description="Claude or Gemini can help with difficult handwriting. Both use an API key and send the page image to the selected provider."
             badge="Best quality"
           />
         </div>

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+import httpx
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
@@ -18,14 +19,17 @@ from marginalia.api.schemas import (
     SettingsUpdate,
 )
 from marginalia.api.sse import sse_stream
-from marginalia.claude_auth import is_claude_authenticated
 from marginalia.config import (
+    PLACEHOLDER_API_KEY_PREFIX,
     ProviderConfig,
     Settings,
+    load_providers,
     load_settings,
-    resolve_providers,
+    provider_key_name,
+    resolve_provider_credentials,
     save_settings,
 )
+from marginalia.credentials import CredentialStoreUnavailable, write_secret
 from marginalia.models_admin import (
     cloud_models,
     ensure_loaded,
@@ -37,10 +41,9 @@ from marginalia.models_admin import (
     supports_load,
     supports_pull,
 )
+from marginalia.ocr.anthropic import DEFAULT_CLAUDE_MODEL, get_claude_model
 
 router = APIRouter()
-
-_PLACEHOLDER_KEY_PREFIX = "PUT_YOUR"
 
 
 @router.get("/settings")
@@ -68,7 +71,7 @@ def list_provider_catalogue() -> ProvidersOut:
             current_model=_current_model(provider, settings),
             models=[],  # fetched on demand via /providers/{id}/models — keeps this endpoint non-blocking
         )
-        for provider in resolve_providers(settings)
+        for provider in load_providers()
     ]
     return ProvidersOut(providers=providers, active=settings.active_provider)
 
@@ -82,7 +85,7 @@ async def providers_status() -> ProvidersStatusOut:
     bounds the worst case to the single slowest probe.
     """
     settings = load_settings()
-    providers = resolve_providers(settings)
+    providers = load_providers()
     statuses = await asyncio.gather(
         *(asyncio.to_thread(_provider_status, provider, settings) for provider in providers)
     )
@@ -90,6 +93,7 @@ async def providers_status() -> ProvidersStatusOut:
 
 
 def _provider_status(provider: ProviderConfig, settings: Settings) -> ProviderStatus:
+    provider = resolve_provider_credentials(provider)
     current = _current_model(provider, settings)
 
     def status(reachable: bool, models: list[str], state: str, hint: str) -> ProviderStatus:
@@ -104,17 +108,14 @@ def _provider_status(provider: ProviderConfig, settings: Settings) -> ProviderSt
             hint=hint,
         )
 
-    if provider.id == "claude":
-        # ponytail: presence check, not validity — a detected-but-expired token still fails at OCR
-        # time (see claude_auth). Upgrade path: a cheap cached billed probe (#11).
-        models = [current] if current else []
-        if is_claude_authenticated():
-            return status(True, models, "ready", "Signed in via your Claude Code subscription.")
-        return status(False, models, "unknown", "Sign in with `claude login` to use Claude.")
     if provider.kind == "cloud":
-        configured = bool(provider.api_key) and _PLACEHOLDER_KEY_PREFIX not in (provider.api_key or "")
-        if not configured:
+        if not provider.api_key:
+            if provider.credentials_unavailable:
+                return status(False, [], "key_store_unavailable", "Unlock or enable your OS credential store.")
             return status(False, [], "needs_key", "Add your API key.")
+        if provider.id == "claude":
+            state, models, hint = _probe_claude(provider.api_key, current or DEFAULT_CLAUDE_MODEL)
+            return status(state in {"ready", "no_model"}, models, state, hint)
         # BE-07: a key being *present* isn't the same as being *valid* — probe it with the same
         # cheap GET /models call the local branch already makes (no tokens spent), so a
         # revoked/typo'd key is caught here instead of failing later at OCR time.
@@ -133,9 +134,27 @@ def _provider_status(provider: ProviderConfig, settings: Settings) -> ProviderSt
     return status(True, models, "ready", "")
 
 
+def _probe_claude(api_key: str, model: str) -> tuple[str, list[str], str]:
+    try:
+        return "ready", [get_claude_model(api_key, model)], ""
+    except ValueError:
+        return "no_model", [], "Check the configured Claude model ID."
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        if code in {401, 403}:
+            return "invalid_key", [], "Claude rejected the API key or its workspace permissions."
+        if code == 404:
+            return "no_model", [], "Claude did not report the configured model."
+    except httpx.HTTPError:
+        pass
+    return "unreachable", [], "Could not check the Claude API. Check the connection and try again."
+
+
 @router.post("/providers/select")
 def select_provider(body: SelectProvider) -> Settings:
     settings = load_settings()
+    if settings.active_provider != body.provider_id:
+        settings.active_model = None
     settings.active_provider = body.provider_id
     if body.model:
         settings.active_model = body.model
@@ -145,7 +164,11 @@ def select_provider(body: SelectProvider) -> Settings:
 
 @router.get("/providers/{provider_id}/models")
 def provider_models(provider_id: str) -> list[str]:
-    return list_models(_provider_or_404(provider_id, load_settings()))
+    settings = load_settings()
+    provider = _provider_or_404(provider_id)
+    if provider.id == "claude":
+        return _provider_status(provider, settings).models
+    return list_models(resolve_provider_credentials(provider))
 
 
 @router.get("/providers/{provider_id}/loadable")
@@ -155,7 +178,7 @@ def loadable(provider_id: str) -> list[str]:
     Returns 503 (not an empty list) when LM Studio can't be reached/started, so the UI can say
     "open LM Studio" instead of the misleading "no models downloaded".
     """
-    provider = _provider_or_404(provider_id, load_settings())
+    provider = _provider_or_404(provider_id)
     if not supports_load(provider):
         return []
     if not ensure_runtime_ready(provider):
@@ -169,7 +192,7 @@ def loadable(provider_id: str) -> list[str]:
 
 @router.post("/providers/{provider_id}/pull")
 async def pull(provider_id: str, body: PullBody) -> StreamingResponse:
-    provider = _provider_or_404(provider_id, load_settings())
+    provider = _provider_or_404(provider_id)
     if not supports_pull(provider):
         raise HTTPException(status_code=501, detail="This provider does not support pulling models.")
     return StreamingResponse(sse_stream(pull_model(provider, body.model)), media_type="text/event-stream")
@@ -179,7 +202,7 @@ async def pull(provider_id: str, body: PullBody) -> StreamingResponse:
 async def load(provider_id: str, body: PullBody) -> ProviderStatus:
     """Load a model into a local runtime that supports headless loading (LM Studio, issue #44)."""
     settings = load_settings()
-    provider = _provider_or_404(provider_id, settings)
+    provider = _provider_or_404(provider_id)
     if not supports_load(provider):
         raise HTTPException(status_code=501, detail="This provider cannot load models from the app.")
     loaded = await asyncio.to_thread(ensure_loaded, provider, body.model)
@@ -194,25 +217,32 @@ async def load(provider_id: str, body: PullBody) -> ProviderStatus:
 
 @router.post("/providers/{provider_id}/key")
 def set_key(provider_id: str, body: KeyBody) -> ProviderStatus:
-    """Save a cloud API key entered in the UI (overlaid via settings.json, never written to providers.toml)."""
+    """Save a cloud API key to the OS credential store and return its public status."""
     settings = load_settings()
-    provider = _provider_or_404(provider_id, settings)
-    if provider.kind != "cloud" or provider.id == "claude":
+    provider = _provider_or_404(provider_id)
+    if provider.kind != "cloud":
         raise HTTPException(status_code=400, detail="This provider does not take an API key.")
-    settings.api_keys[provider_id] = body.api_key.strip()
-    save_settings(settings)
-    return _provider_status(_provider_or_404(provider_id, settings), settings)
+    key = body.api_key.get_secret_value().strip()
+    if not key or key.startswith(PLACEHOLDER_API_KEY_PREFIX) or any(not 33 <= ord(char) <= 126 for char in key):
+        raise HTTPException(status_code=400, detail="Enter a valid API key.")
+    try:
+        write_secret(provider_key_name(provider_id), key)
+    except CredentialStoreUnavailable:
+        raise HTTPException(
+            status_code=503, detail="Unlock or enable your OS credential store, then try again."
+        ) from None
+    return _provider_status(provider, settings)
 
 
 def _current_model(provider: ProviderConfig, settings: Settings) -> str | None:
     if settings.active_provider == provider.id and settings.active_model:
         return settings.active_model
-    return provider.default_model
+    return provider.default_model or (DEFAULT_CLAUDE_MODEL if provider.id == "claude" else None)
 
 
-def _provider_or_404(provider_id: str, settings: Settings) -> ProviderConfig:
-    """Resolve a provider with its UI-entered key overlaid (404 if the id is unknown)."""
-    provider = next((entry for entry in resolve_providers(settings) if entry.id == provider_id), None)
+def _provider_or_404(provider_id: str) -> ProviderConfig:
+    """Look up a provider in the catalogue."""
+    provider = next((entry for entry in load_providers() if entry.id == provider_id), None)
     if provider is None:
         raise HTTPException(status_code=404, detail="Unknown provider.")
     return provider

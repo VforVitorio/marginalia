@@ -1,24 +1,26 @@
-"""Load and unify marginalia's configuration.
+"""Read the provider catalogue and user settings.
 
-Two sources, two purposes (see docs/ARCHITECTURE.md §7):
-- ``providers.toml``     : catalogue of OCR providers + secrets. Static; the dev edits it once.
-- ``data/settings.json`` : day-to-day choices the UI writes. Mutable at runtime.
-
-Keeping them separate is what enables the product principle "the user never edits config for daily
-use": ``providers.toml`` is seed/credentials, ``settings.json`` is written by the app.
+Provider definitions and optional manually configured keys live in providers.toml.
+The UI writes its preferences to settings.json and stores API keys in the OS credential store.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import tomllib
 from pathlib import Path
 from tempfile import mkstemp
+from threading import Lock
 
 from pydantic import BaseModel, Field, ValidationError
 
+from marginalia.credentials import CredentialStoreUnavailable, read_secret, write_secret
+
 logger = logging.getLogger(__name__)
+_settings_lock = Lock()
+PLACEHOLDER_API_KEY_PREFIX = "PUT_YOUR"
 
 
 def _resolve_home_dir(env_value: str | None) -> Path | None:
@@ -56,15 +58,14 @@ class ProviderConfig(BaseModel):
     display_name: str
     kind: str  # "local" | "cloud"
     base_url: str | None = None
-    api_key: str | None = None
+    api_key: str | None = Field(default=None, repr=False)
+    credentials_unavailable: bool = False
     default_model: str | None = None
 
 
 # ponytail: curated list; fetch from the API if it drifts. Gemini's own ``/models`` endpoint lists
 # dozens of models unrelated to OCR (embeddings, text-only, deprecated previews), so the picker
 # offers this hand-picked, vision-capable subset instead of the raw probe result (issue #148).
-# Claude has no such list — it's a single subscription surface, picked via the Agent SDK, not a
-# model catalogue — so it is deliberately absent here.
 CLOUD_MODELS: dict[str, list[str]] = {
     "gemini": [
         "gemini-2.5-flash",
@@ -83,7 +84,6 @@ class Settings(BaseModel):
     active_provider: str | None = None
     active_model: str | None = None
     strategies: list[str] = Field(default_factory=lambda: ["mirror"])
-    api_keys: dict[str, str] = Field(default_factory=dict)  # provider_id -> cloud API key entered in the UI
 
 
 def load_providers(path: Path = PROVIDERS_PATH) -> list[ProviderConfig]:
@@ -91,21 +91,62 @@ def load_providers(path: Path = PROVIDERS_PATH) -> list[ProviderConfig]:
     if not path.exists():
         return []
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    return [ProviderConfig(**entry) for entry in raw.get("providers", [])]
+    providers = [ProviderConfig(**entry) for entry in raw.get("providers", [])]
+    for provider in providers:
+        if provider.id == "claude" and provider.display_name == "Claude (cloud, subscription)":
+            provider.display_name = "Claude (cloud)"
+    return providers
 
 
-def resolve_providers(settings: Settings) -> list[ProviderConfig]:
-    """Provider catalogue with UI-entered API keys overlaid on the seed catalogue.
+def provider_key_name(provider_id: str) -> str:
+    """Return the credential name for a provider's user-supplied API key."""
+    return f"api-key:{provider_id}"
 
-    Lets a user paste a cloud key from the app (saved to ``settings.json``) without editing
-    ``providers.toml``. A settings key wins over the seed; a provider with no override keeps its
-    seed key (or ``None``). This is how a UI-entered key reaches both the status probe and the engine.
-    """
-    overlaid: list[ProviderConfig] = []
-    for provider in load_providers():
-        key = settings.api_keys.get(provider.id)
-        overlaid.append(provider.model_copy(update={"api_key": key}) if key else provider)
-    return overlaid
+
+def resolve_provider_credentials(provider: ProviderConfig) -> ProviderConfig:
+    """Overlay a protected UI key on the catalogue's optional manually configured key."""
+    if provider.kind != "cloud":
+        return provider
+    static_key = provider.api_key
+    if static_key and static_key.startswith(PLACEHOLDER_API_KEY_PREFIX):
+        provider = provider.model_copy(update={"api_key": None})
+    try:
+        key = read_secret(provider_key_name(provider.id))
+    except CredentialStoreUnavailable:
+        return provider.model_copy(update={"credentials_unavailable": True})
+    if not key or key.startswith(PLACEHOLDER_API_KEY_PREFIX):
+        return provider
+    return provider.model_copy(update={"api_key": key})
+
+
+def _read_settings_object(path: Path) -> dict:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def migrate_legacy_api_keys(path: Path = SETTINGS_PATH) -> None:
+    """Move legacy UI keys into protected storage before rewriting the settings file."""
+    with _settings_lock:
+        try:
+            raw = _read_settings_object(path)
+            keys = raw.get("api_keys")
+            if not isinstance(keys, dict):
+                return
+            for provider_id, key in keys.items():
+                if not isinstance(key, str):
+                    return  # Keep a malformed legacy key for manual recovery.
+                if key:
+                    name = provider_key_name(provider_id)
+                    # Preserve newer values from earlier partial migrations or credential updates.
+                    if read_secret(name) is None:
+                        write_secret(name, key)
+            del raw["api_keys"]
+            write_text_atomic(path, json.dumps(raw, indent=2))
+        except (CredentialStoreUnavailable, OSError):
+            logger.warning("Legacy OCR keys could not be migrated. Enable the OS credential store and restart.")
 
 
 def load_settings(path: Path = SETTINGS_PATH) -> Settings:
@@ -130,8 +171,14 @@ def load_settings(path: Path = SETTINGS_PATH) -> Settings:
 
 def save_settings(settings: Settings, path: Path = SETTINGS_PATH) -> None:
     """Persist the user's choices (the UI calls this whenever something changes)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_text_atomic(path, settings.model_dump_json(indent=2))
+    with _settings_lock:
+        data = settings.model_dump()
+        legacy = _read_settings_object(path)
+        if "api_keys" in legacy:
+            # Settings edits must not discard legacy keys after a failed migration.
+            data["api_keys"] = legacy["api_keys"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(path, json.dumps(data, indent=2))
 
 
 def write_text_atomic(path: Path, text: str, *, encoding: str = "utf-8") -> None:

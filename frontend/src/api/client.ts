@@ -38,6 +38,8 @@ export type ProviderState =
   | "no_model"
   | "unreachable"
   | "needs_key"
+  | "invalid_key"
+  | "key_store_unavailable"
   | "unknown";
 
 export interface ProviderStatus {
