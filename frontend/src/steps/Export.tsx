@@ -77,7 +77,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
 
   async function handleExport() {
     if (!vaultPath.trim()) {
-      setError("Please enter your Obsidian vault path.");
+      setError("Enter the path to the destination folder.");
       return;
     }
     setExporting(true);
@@ -135,7 +135,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
           </div>
           <h2 className="font-serif text-xl font-medium text-primary">Exported!</h2>
           <p className="text-sm text-secondary">
-            {result.written.length} file{result.written.length !== 1 ? "s" : ""} written to your vault.
+            {result.written.length} file{result.written.length !== 1 ? "s" : ""} written to your destination folder.
           </p>
         </div>
 
@@ -182,13 +182,13 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
       {/* Vault path */}
       <div className="flex flex-col gap-2">
         <label className="text-xs font-semibold uppercase tracking-widest text-muted" htmlFor="vault-path">
-          Obsidian vault path
+          Destination folder
         </label>
         <input
           id="vault-path"
           className="input font-mono text-sm"
           type="text"
-          placeholder="/Users/you/Obsidian/My Vault"
+          placeholder="/Users/you/Documents/Notes"
           value={vaultPath}
           onChange={(e) => setVaultPath(e.target.value)}
           spellCheck={false}
@@ -196,7 +196,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
         />
         <div className="flex items-center justify-between">
           <p className="text-2xs text-muted">
-            The absolute path to your Obsidian vault folder.
+            Enter an absolute path. An Obsidian vault works too.
           </p>
           <button
             type="button"
@@ -208,7 +208,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
             {detectingVaults ? (
               <span className="opacity-60">Detecting…</span>
             ) : (
-              "Detect"
+              "Find vaults"
             )}
           </button>
         </div>
@@ -243,8 +243,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
           autoComplete="off"
         />
         <p className="text-2xs text-muted">
-          Where loose (drag-and-dropped) notebooks land. Scanned-folder imports keep their
-          original structure and ignore this.
+          Used for PDFs without a source subfolder. Imports from nested folders keep their relative path.
         </p>
       </div>
 
@@ -256,15 +255,15 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
 
         <StrategyToggle
           label="Mirror folder structure"
-          description="Reproduce your Scribe folder hierarchy in the vault."
+          description="Keep the relative folder path for PDFs from a scanned folder."
           enabled={true}
           locked={true}
           onToggle={() => toggleStrategy("mirror")}
         />
 
         <StrategyToggle
-          label="Generate wikilinks index"
-          description="Create a [[wikilinks]] index note per folder for easy navigation."
+          label="Obsidian wikilinks"
+          description="Create folder index notes with [[wikilinks]] for Obsidian."
           enabled={strategies.includes("wikilinks")}
           locked={false}
           onToggle={() => toggleStrategy("wikilinks")}
@@ -287,7 +286,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
               Exporting…
             </>
           ) : (
-            "Export to Obsidian →"
+            "Export Markdown →"
           )}
         </button>
       </div>

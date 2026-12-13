@@ -1,7 +1,7 @@
 [project]
 name = "marginalia"
 version = "1.3.0"
-description = "Kindle Scribe handwritten notebooks -> Obsidian Markdown, with OCR and human review."
+description = "Local app for transcribing handwritten PDFs, reviewing OCR, and exporting Markdown."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }

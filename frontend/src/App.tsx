@@ -337,7 +337,7 @@ export default function App() {
         {/* ── Footer ──────────────────────────────────────────────────── */}
         <footer className="border-t border-default py-4 text-center">
           <p className="text-2xs text-muted">
-            marginalia — Kindle Scribe → Obsidian
+            marginalia · Handwritten PDF to Markdown
           </p>
         </footer>
       </div>

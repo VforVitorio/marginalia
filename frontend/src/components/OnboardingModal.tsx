@@ -27,15 +27,12 @@ const STEPS: StepContent[] = [
     body: (
       <div className="space-y-3">
         <p className="text-secondary text-sm leading-relaxed">
-          <strong className="text-primary">marginalia</strong> turns your handwritten
-          Kindle Scribe notebooks into Markdown notes ready for Obsidian — no
-          cloud subscription required unless you want one.
+          <strong className="text-primary">marginalia</strong> turns handwritten PDFs
+          into Markdown files. Kindle Scribe PDF exports are tested.
         </p>
         <ul className="space-y-2 text-sm text-secondary">
           <StepBullet icon={<DocIcon />}>
-            Drop a single PDF, or point marginalia at your Scribe sync folder
-            and pick a notebook — the folder structure becomes your Obsidian
-            layout automatically.
+            Drop a single PDF or scan a folder and pick a file.
           </StepBullet>
           <StepBullet icon={<PenIcon />}>
             A local or cloud OCR model reads each handwritten page and drafts
@@ -47,8 +44,8 @@ const STEPS: StepContent[] = [
             any mistakes before exporting.
           </StepBullet>
           <StepBullet icon={<FolderIcon />}>
-            Export writes Markdown files into your Obsidian vault, mirroring
-            the source folder hierarchy.
+            Export writes Markdown files to a folder of your choice. When you import
+            from a scanned folder, the relative paths carry over. Obsidian vaults work too.
           </StepBullet>
         </ul>
       </div>
@@ -83,7 +80,7 @@ const STEPS: StepContent[] = [
     ),
   },
   {
-    title: "Import your first notebook",
+    title: "Import your first PDF",
     body: (
       <div className="space-y-3">
         <p className="text-secondary text-sm leading-relaxed">
@@ -91,10 +88,7 @@ const STEPS: StepContent[] = [
         </p>
         <ol className="space-y-2 text-sm">
           <NumberedBullet n={1} label="Import">
-            Drag a loose PDF onto the Import panel (you pick the destination
-            on export), or use the <em>Scribe folder</em> tab to point
-            marginalia at the folder your Kindle Scribe syncs to — its
-            sub-folders will become your Obsidian structure automatically.
+            Drag a PDF onto the Import panel or use <em>PDF folder</em> to scan a folder.
           </NumberedBullet>
           <NumberedBullet n={2} label="Review">
             Each page shows the original image on the left and the OCR draft
@@ -102,8 +96,7 @@ const STEPS: StepContent[] = [
             moving on.
           </NumberedBullet>
           <NumberedBullet n={3} label="Export">
-            Choose your Obsidian vault path, confirm the folder layout, and
-            export. marginalia writes one Markdown file per notebook page.
+            Choose a destination folder and export. Marginalia writes one Markdown file per PDF.
           </NumberedBullet>
         </ol>
       </div>
