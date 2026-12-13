@@ -12,7 +12,6 @@
     "test": "vitest"
   },
   "dependencies": {
-    "gsap": "^3.12.5",
     "katex": "0.18.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

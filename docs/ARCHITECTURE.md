@@ -108,7 +108,7 @@ HTTP. **Native `StreamingResponse` not `sse-starlette`:** it covers the case in 
 
 ## 5. Frontend — one interface, one flow
 
-A SPA with a single `Import → Review → Export` flow. GSAP for the step transitions. Provider/model
+A SPA with a single `Import → Review → Export` flow. The Web Animations API handles step transitions. Provider/model
 selection and model management (incl. `ollama pull`) in a header panel, all by buttons. No nested routes,
 no scattered panels. **Rejected:** a multi-page router (the product is linear).
 
