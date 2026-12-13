@@ -62,6 +62,7 @@ class ProviderConfig(BaseModel):
     api_key: str | None = Field(default=None, repr=False)
     credentials_unavailable: bool = False
     default_model: str | None = None
+    requires_account: bool = False
 
 
 # ponytail: curated list; fetch from the API if it drifts. Gemini's own ``/models`` endpoint lists
@@ -84,6 +85,7 @@ class Settings(BaseModel):
     scan_folder: str | None = None
     active_provider: str | None = None
     active_model: str | None = None
+    active_provider_account_id: str | None = None
     strategies: list[str] = Field(default_factory=lambda: ["mirror"])
 
 
@@ -188,12 +190,18 @@ def migrate_legacy_api_keys(path: Path = SETTINGS_PATH) -> None:
 
 def load_settings(path: Path = SETTINGS_PATH) -> Settings:
     """Read settings. Use defaults until an unreadable or damaged file can be recovered."""
+    settings, _ = load_settings_snapshot(path)
+    return settings
+
+
+def load_settings_snapshot(path: Path = SETTINGS_PATH) -> tuple[Settings, bool]:
+    """Return settings and distinguish a missing file from an unreadable file."""
     try:
         settings, _ = _read_settings_file(path)
     except SettingsFileError:
         logger.warning("Could not load settings.json. Using defaults without modifying the file.")
-        return Settings()
-    return settings
+        return Settings(), False
+    return settings, True
 
 
 def save_settings(settings: Settings, path: Path = SETTINGS_PATH) -> None:

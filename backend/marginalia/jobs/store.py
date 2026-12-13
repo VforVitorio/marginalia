@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from marginalia.config import DATA_DIR, write_text_atomic
 from marginalia.ingest.pdf import Notebook
+from marginalia.ocr.engine import OCRSelection
 
 # job_id reaches the filesystem from the URL, so it must be exactly the shape create() produces
 # (uuid4().hex). Anything else (path separators, "..", absolute paths) is rejected — path-traversal guard.
@@ -31,6 +32,10 @@ _JOB_MUTATION_LOCK = RLock()
 
 class PageEditConflictError(ValueError):
     """The OCR state no longer permits the manual edit."""
+
+
+class JobResumeConflictError(ValueError):
+    """The saved job changed or needs an explicit OCR selection."""
 
 
 def _validate_job_id(job_id: str) -> str:
@@ -55,6 +60,16 @@ class JobRecord(BaseModel):
     source_rel_path: str
     status: JobStatus = "pending"
     pages: list[JobPage] = Field(default_factory=list)
+    provider_id: str | None = None
+    model: str | None = None
+    account_id: str | None = None
+
+    @property
+    def binding(self) -> OCRSelection | None:
+        """Return the saved provider selection when it is complete."""
+        if self.provider_id is None or self.model is None:
+            return None
+        return OCRSelection(provider_id=self.provider_id, model=self.model, account_id=self.account_id)
 
 
 class JobStore:
@@ -63,7 +78,9 @@ class JobStore:
     def __init__(self, root: Path = DATA_DIR / "jobs") -> None:
         self._root = root
 
-    def create(self, notebook: Notebook) -> JobRecord:
+    def create(
+        self, notebook: Notebook, binding: OCRSelection | None = None, *, status: JobStatus = "pending"
+    ) -> JobRecord:
         """Create a job from a rendered notebook: persist the page images and the initial record."""
         job_id = uuid4().hex
         job_dir = self._job_dir(job_id)
@@ -74,10 +91,46 @@ class JobStore:
             job_id=job_id,
             name=notebook.name,
             source_rel_path=notebook.source_rel_path,
+            status=status,
             pages=[JobPage(index=page.index) for page in notebook.pages],
         )
+        if binding is not None:
+            record.provider_id = binding.provider_id
+            record.model = binding.model
+            record.account_id = binding.account_id
         self._write(record)
         return record
+
+    def prepare_review(self, job_id: str) -> JobRecord:
+        """Restore legacy jobs with no provider selection as paused or complete."""
+        with _JOB_MUTATION_LOCK:
+            record = self.load(job_id)
+            if record.binding is None and record.status != "done":
+                status: JobStatus = "done" if all(page.done for page in record.pages) else "stopped"
+                if record.status != status:
+                    record.status = status
+                    self._write(record)
+            return record
+
+    def resume(self, expected: JobRecord, binding: OCRSelection | None = None) -> JobRecord:
+        """Set a stopped or failed job pending, optionally with an explicit selection."""
+        with _JOB_MUTATION_LOCK:
+            record = self.load(expected.job_id)
+            if record.status != expected.status or record.binding != expected.binding:
+                raise JobResumeConflictError("The job changed. Reload Review before resuming OCR.")
+            if record.status == "done":
+                return record
+            if record.status == "running" or (binding is not None and record.status == "pending"):
+                raise JobResumeConflictError("Stop OCR before changing or resuming this job.")
+            selection = binding or record.binding
+            if selection is None:
+                raise JobResumeConflictError("Choose a provider and model before resuming this job.")
+            record.provider_id = selection.provider_id
+            record.model = selection.model
+            record.account_id = selection.account_id
+            record.status = "pending"
+            self._write(record)
+            return record
 
     def load(self, job_id: str) -> JobRecord:
         """Read a job's record from disk."""

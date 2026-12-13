@@ -55,9 +55,16 @@ try {
   });
   page.on("pageerror", (error) => consoleErrors.push({ text: error.message, url: "" }));
 
+  const providerResponse = await page.request.get(new URL("/api/providers/status", url).href);
+  assert.ok(providerResponse.ok(), await providerResponse.text());
+  const { providers } = await providerResponse.json();
+  const fixture = providers.find((provider) => provider.kind === "local" && provider.current_model);
+  assert.ok(fixture, "Configure a local fixture provider with a default model.");
   const create = await page.request.post(new URL("/api/jobs", url).href, {
     multipart: {
       file: { name: "review-navigation.pdf", mimeType: "application/pdf", buffer: blankPdf() },
+      provider_id: fixture.id,
+      model: fixture.current_model,
     },
   });
   assert.ok(create.ok(), await create.text());

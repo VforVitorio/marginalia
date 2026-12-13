@@ -14,7 +14,7 @@ from typing import Final
 import httpx
 
 from marginalia.jobs.store import JobStore
-from marginalia.ocr.engine import OCREngine, OCRStreamError
+from marginalia.ocr.engine import OCREngine, OCRStreamError, has_ocr_model
 from marginalia.ocr.prompts import HANDWRITING_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -81,10 +81,16 @@ async def run_ocr(
     record = store.set_status(job_id, "running")
     try:
         has_pending_pages = any(not page.done for page in record.pages)
-        if has_pending_pages and not await asyncio.to_thread(engine.models):
-            store.set_status(job_id, "error")
-            yield {"type": "error", "message": _PREFLIGHT_UNREACHABLE_ERROR}
-            return
+        if has_pending_pages:
+            models = await asyncio.to_thread(engine.models)
+            if not models:
+                store.set_status(job_id, "error")
+                yield {"type": "error", "message": _PREFLIGHT_UNREACHABLE_ERROR}
+                return
+            if record.model is not None and not has_ocr_model(engine.info.id, record.model, models):
+                store.set_status(job_id, "error")
+                yield {"type": "error", "message": "The saved OCR model is unavailable. Restore it or choose another."}
+                return
         for page in record.pages:
             if page.done:
                 # Already transcribed in a previous run — the client restored it from disk via

@@ -27,6 +27,7 @@ from marginalia.config import (
     has_pending_api_key_migration,
     load_providers,
     load_settings,
+    load_settings_snapshot,
     provider_key_name,
     resolve_provider_credentials,
     save_settings,
@@ -65,8 +66,14 @@ def read_settings() -> Settings:
 
 @router.put("/settings")
 def write_settings(update: SettingsUpdate) -> Settings:
-    data = load_settings().model_dump()
-    data.update(update.model_dump(exclude_none=True))
+    current = load_settings()
+    data = current.model_dump()
+    changes = update.model_dump(exclude_none=True)
+    if update.active_provider and update.active_provider != current.active_provider:
+        data.update(active_model=None, active_provider_account_id=None)
+    data.update(changes)
+    if "active_provider_account_id" in update.model_fields_set:
+        data["active_provider_account_id"] = update.active_provider_account_id
     settings = Settings(**data)
     _save_settings(settings)
     return settings
@@ -96,12 +103,17 @@ async def providers_status() -> ProvidersStatusOut:
     unreachable cloud key, sequential probing sums every provider's timeout; concurrent probing
     bounds the worst case to the single slowest probe.
     """
-    settings = load_settings()
+    settings, settings_readable = load_settings_snapshot()
     providers = load_providers()
     statuses = await asyncio.gather(
         *(asyncio.to_thread(_provider_status, provider, settings) for provider in providers)
     )
-    return ProvidersStatusOut(providers=list(statuses))
+    return ProvidersStatusOut(
+        providers=list(statuses),
+        active=settings.active_provider,
+        active_account_id=settings.active_provider_account_id,
+        settings_readable=settings_readable,
+    )
 
 
 def _provider_status(provider: ProviderConfig, settings: Settings) -> ProviderStatus:
@@ -118,6 +130,7 @@ def _provider_status(provider: ProviderConfig, settings: Settings) -> ProviderSt
             models=models,
             state=state,
             hint=hint,
+            requires_account=provider.requires_account,
         )
 
     if provider.kind == "cloud":
@@ -172,11 +185,20 @@ def _probe_claude(api_key: str, model: str) -> tuple[str, list[str], str]:
 @router.post("/providers/select")
 def select_provider(body: SelectProvider) -> Settings:
     settings = load_settings()
-    if settings.active_provider != body.provider_id:
+    model = body.model.strip() if body.model is not None else None
+    if body.model is not None and not model:
+        raise HTTPException(status_code=422, detail="Choose a non-empty OCR model.")
+    provider_changed = settings.active_provider != body.provider_id
+    account_changed = "account_id" in body.model_fields_set and settings.active_provider_account_id != body.account_id
+    if provider_changed or account_changed:
         settings.active_model = None
+    if provider_changed:
+        settings.active_provider_account_id = None
     settings.active_provider = body.provider_id
-    if body.model:
-        settings.active_model = body.model
+    if model is not None:
+        settings.active_model = model
+    if "account_id" in body.model_fields_set:
+        settings.active_provider_account_id = body.account_id
     _save_settings(settings)
     return settings
 

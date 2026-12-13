@@ -14,7 +14,7 @@ import {
   getProvidersStatus,
   getSettings,
   selectProvider,
-  type ProviderStatus,
+  type ProvidersStatusResponse,
   type Settings,
 } from "./api/client";
 import { loadActiveJob, saveActiveJob } from "./lib/activeJob";
@@ -65,11 +65,19 @@ export default function App() {
   const exportStepAvailable = step === "export" || reviewExportReady;
   const maxStep = activeJob ? (exportStepAvailable ? STEP_INDEX.export : STEP_INDEX.review) : STEP_INDEX.import;
 
-  const [status, setStatus] = useState<ProviderStatus[] | null>(null);
+  const [providerSnapshot, setProviderSnapshot] = useState<ProvidersStatusResponse | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [providersLoading, setProvidersLoading] = useState(true);
   const [providerSelectPending, setProviderSelectPending] = useState(false);
   const [providerSelectError, setProviderSelectError] = useState<string | null>(null);
+
+  const activeProvider = providerSnapshot?.settings_readable ? providerSnapshot.active : null;
+  const shownProvider = providerSnapshot?.providers.find(({ id }) => id === activeProvider);
+  const shownAccount = shownProvider?.requires_account ? providerSnapshot?.active_account_id ?? null : null;
+  const needsProviderAccount = Boolean(shownProvider?.requires_account && !shownAccount);
+  const shownSelection = shownProvider?.current_model?.trim() && !needsProviderAccount
+    ? { provider_id: shownProvider.id, model: shownProvider.current_model, account_id: shownAccount }
+    : null;
 
   // First-run onboarding gate — cleared to false once the user sees it.
   const [showOnboarding, setShowOnboarding] = useState<boolean>(
@@ -90,7 +98,7 @@ export default function App() {
 
     // Non-blocking — render the Import step even if backend is down.
     Promise.allSettled([getProvidersStatus(), getSettings()]).then(([prov, sett]) => {
-      if (prov.status === "fulfilled") setStatus(prov.value.providers);
+      if (prov.status === "fulfilled") setProviderSnapshot(prov.value);
       if (sett.status === "fulfilled") setSettings(sett.value);
       setProvidersLoading(false);
     });
@@ -189,7 +197,7 @@ export default function App() {
   async function refreshProviders() {
     try {
       const fresh = await getProvidersStatus();
-      setStatus(fresh.providers);
+      setProviderSnapshot(fresh);
     } catch {
       // Backend unreachable — keep the last known status.
     }
@@ -257,8 +265,8 @@ export default function App() {
             {/* Controls */}
             <div className="order-2 sm:order-3 ml-auto sm:ml-0 flex items-center gap-2 flex-shrink-0">
               <ProviderPicker
-                status={status}
-                active={settings?.active_provider ?? null}
+                status={providerSnapshot?.providers ?? null}
+                active={activeProvider}
                 loading={providersLoading}
                 selecting={providerSelectPending}
                 selectError={providerSelectError}
@@ -297,7 +305,7 @@ export default function App() {
           <div ref={stepContainerRef} tabIndex={-1} className="outline-none">
 
             {step === "import" && (
-              <Import onJobCreated={handleJobCreated} />
+              <Import selection={shownSelection} onJobCreated={handleJobCreated} />
             )}
 
             <Suspense
@@ -312,6 +320,10 @@ export default function App() {
                   jobId={activeJob.jobId}
                   jobName={activeJob.name}
                   pageCount={activeJob.pageCount}
+                  selection={shownProvider?.state === "ready" ? shownSelection : null}
+                  needsProviderAccount={needsProviderAccount}
+                  providers={providerSnapshot?.providers ?? null}
+                  selectingProvider={providerSelectPending}
                   onExport={handleGoExport}
                   onExportReadyChange={handleExportReadyChange}
                   onPendingWorkChange={handlePendingWorkChange}

@@ -4,6 +4,7 @@ import pytest
 
 from marginalia.config import ProviderConfig
 from marginalia.ocr.anthropic import AnthropicEngine
+from marginalia.ocr.engine import has_ocr_model
 from marginalia.ocr.openai_compat import OpenAICompatEngine
 from marginalia.ocr.registry import build_engine
 
@@ -33,3 +34,9 @@ def test_local_provider_without_base_url_raises() -> None:
     provider = ProviderConfig(id="broken", display_name="Broken", kind="local", default_model="x")
     with pytest.raises(ValueError, match="base_url"):
         build_engine(provider)
+
+
+def test_gemini_catalogue_resource_prefix_preserves_the_model_match() -> None:
+    assert has_ocr_model("gemini", "gemini-vision", ["models/gemini-vision"])
+    assert not has_ocr_model("gemini", "gemini-vision", ["models/gemini-other"])
+    assert not has_ocr_model("custom", "vision", ["models/vision"])
