@@ -5,9 +5,10 @@ Thin router: each route delegates to the ingest / jobs / export services and sha
 
 from __future__ import annotations
 
+import re
 from pathlib import Path, PurePosixPath
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -40,6 +41,12 @@ from marginalia.ocr.engine import OCREngine
 from marginalia.structure.mapper import NoteSource
 
 router = APIRouter()
+_LOOPBACK_HOST = re.compile(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?", re.IGNORECASE)
+
+
+def _require_local_host(request: Request) -> None:
+    if _LOOPBACK_HOST.fullmatch(request.headers.get("host", "")) is None:
+        raise HTTPException(status_code=403, detail="Open Marginalia on localhost to compare or save an export copy.")
 
 
 @router.get("/scan")
@@ -142,7 +149,7 @@ def export_job(job_id: str, body: ExportBody, store: JobStore = Depends(get_stor
     return ExportOut(written=[str(path) for path in written])
 
 
-@router.post("/jobs/{job_id}/export/conflict")
+@router.post("/jobs/{job_id}/export/conflict", dependencies=[Depends(_require_local_host)])
 def export_conflict(
     job_id: str, body: ExportBody, response: Response, store: JobStore = Depends(get_store)
 ) -> ExportConflictPreview:
@@ -158,7 +165,7 @@ def export_conflict(
     return preview
 
 
-@router.post("/jobs/{job_id}/export/copy")
+@router.post("/jobs/{job_id}/export/copy", dependencies=[Depends(_require_local_host)])
 def export_copy(job_id: str, body: ExportCopyBody, store: JobStore = Depends(get_store)) -> ExportOut:
     """Create the reviewed copy without replacing an existing note."""
     source = _export_source(store, job_id, body.target_dir)

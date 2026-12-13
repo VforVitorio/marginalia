@@ -230,7 +230,7 @@ def test_reexport_preserves_transcript_edited_in_vault(tmp_path, monkeypatch) ->
 
 def test_preview_and_copy_preserve_original_and_index(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
     folder = tmp_path / "vault" / "Math"
     folder.mkdir(parents=True)
     note = folder / "lecture.md"
@@ -271,7 +271,7 @@ def test_preview_and_copy_preserve_original_and_index(tmp_path, monkeypatch) -> 
 @pytest.mark.parametrize("changed", ["existing", "generated", "copy_path"])
 def test_copy_refuses_stale_preview(tmp_path, monkeypatch, changed) -> None:
     monkeypatch.chdir(tmp_path)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://localhost:8000")
     vault = tmp_path / "vault"
     vault.mkdir()
     note = vault / "lecture.md"
@@ -303,7 +303,7 @@ def test_copy_refuses_stale_preview(tmp_path, monkeypatch, changed) -> None:
 
 def test_conflict_preview_rejects_traversal(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
     vault = tmp_path / "vault"
     vault.mkdir()
     (vault / "lecture.md").write_text("Existing note", encoding="utf-8")
@@ -313,10 +313,25 @@ def test_conflict_preview_rejects_traversal(tmp_path, monkeypatch) -> None:
     assert response.status_code == 400
 
 
+@pytest.mark.parametrize("endpoint", ["conflict", "copy"])
+def test_export_copy_routes_reject_nonlocal_http_hosts(tmp_path, monkeypatch, endpoint) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(app, base_url="http://example.test")
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    job_id = _create_stopped_lecture(client, "New transcription")
+    response = client.post(
+        f"/api/jobs/{job_id}/export/{endpoint}",
+        json={"vault_path": str(vault), "strategies": ["mirror"], "preview_token": "0" * 64},
+    )
+    assert response.status_code == 403
+    assert list(vault.iterdir()) == []
+
+
 @pytest.mark.parametrize("linked_folder", [False, True])
 def test_conflict_preview_refuses_linked_destination(tmp_path, monkeypatch, linked_folder) -> None:
     monkeypatch.chdir(tmp_path)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
     vault = tmp_path / "vault"
     real_folder = vault / "real"
     real_folder.mkdir(parents=True)

@@ -369,12 +369,13 @@ def _directory_identity(root: Path, directory: Path) -> tuple[int, int]:
         info = directory.lstat()
         if not S_ISDIR(info.st_mode):
             raise ExportCollisionError("The copy destination must be inside ordinary folders.")
-        if directory != root:
-            path = directory
-            while path != root:
-                if path.is_symlink() or path.is_junction():
-                    raise ExportCollisionError("The copy destination must be inside ordinary folders.")
-                path = path.parent
+        path = directory
+        while True:
+            if path.is_symlink() or path.is_junction():
+                raise ExportCollisionError("The copy destination must be inside ordinary folders.")
+            if path == root:
+                break
+            path = path.parent
     except OSError:
         raise ExportCollisionError("The copy destination folder is unavailable.") from None
     return info.st_dev, info.st_ino

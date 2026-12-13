@@ -4,7 +4,7 @@
 
 ### Requirement: Compare conflicting transcripts before saving a copy
 
-When ordinary export conflicts with an existing readable Markdown transcript, the application SHALL show the existing note and the Markdown it would generate. It SHALL show the name of an available sibling copy. A preview SHALL leave the vault untouched.
+When ordinary export conflicts with an existing readable Markdown transcript, the application SHALL show the existing note and the Markdown it would generate. It SHALL show the name of an available sibling copy. A preview SHALL leave the vault untouched. Preview and copy requests with a non-loopback HTTP host SHALL be rejected.
 
 #### Scenario: An existing note conflicts with the transcript
 
@@ -12,6 +12,11 @@ When ordinary export conflicts with an existing readable Markdown transcript, th
 - **THEN** the user can view the existing and generated Markdown and compare their differences
 - **AND** the app shows the proposed filename for a separate copy
 - **AND** requesting this preview writes no files
+
+#### Scenario: The request uses a non-loopback HTTP host
+
+- **WHEN** a request to compare or save a copy uses a non-loopback HTTP host
+- **THEN** the app refuses the request before reading the note or writing a copy
 
 ### Requirement: Save the reviewed transcript as a separate copy
 

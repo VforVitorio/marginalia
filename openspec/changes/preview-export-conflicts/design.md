@@ -13,6 +13,7 @@ Allow recovery for readable transcript conflicts with the same job and destinati
 - Request a read-only comparison through a separate POST so the API still accepts the same destination fields and ordinary 409 responses stay compatible.
 - Derive a sibling path on the server. Compare a token derived from the exact texts, resolved paths and file identities against a new check under the export lock, then create the proposed path exclusively.
 - Show side-by-side exact Markdown and a compact unified diff for ordinary notes. Compare as escaped plain text and bound preview work for unusually large files.
+- Require a loopback HTTP host for the preview and confirmation routes, since the preview returns plain text read from the selected folder.
 - Keep an explicit refresh action when confirmation fails and require a second confirmation.
 - Use the existing directory checks and additionally reject symbolic links and junctions below the selected export folder on the copy path.
 
