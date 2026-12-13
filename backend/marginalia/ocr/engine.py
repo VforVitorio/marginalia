@@ -18,6 +18,10 @@ from typing import Literal, Protocol, runtime_checkable
 EngineKind = Literal["local", "cloud"]
 
 
+class OCRStreamError(RuntimeError):
+    """The provider failed to complete the transcription stream."""
+
+
 @dataclass(frozen=True)
 class EngineInfo:
     """Metadata for an OCR backend, used to display and select it in the UI."""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -16,6 +17,7 @@ from starlette.types import Receive, Scope, Send
 from marginalia.api.deps import get_active_engine
 from marginalia.api.main import app
 from marginalia.config import CLOUD_MODELS
+from marginalia.credentials import CredentialStoreUnavailable
 from marginalia.ocr.engine import EngineInfo
 
 
@@ -303,34 +305,213 @@ def test_providers_status_reports_state(tmp_path, monkeypatch) -> None:
         '[[providers]]\nid="claude"\ndisplay_name="Claude"\nkind="cloud"\ndefault_model="claude-sonnet-4-6"\n',
         encoding="utf-8",
     )
-    monkeypatch.setattr("marginalia.api.providers.is_claude_authenticated", lambda: False)
+    monkeypatch.setattr("marginalia.config.read_secret", lambda _name: None)
     client = TestClient(app)
     by_id = {p["id"]: p for p in client.get("/api/providers/status").json()["providers"]}
     assert by_id["ollama"]["state"] == "unreachable"  # nothing on 127.0.0.1:1
     assert by_id["gemini"]["state"] == "needs_key"  # placeholder key
-    assert by_id["claude"]["state"] == "unknown"  # probe says not signed in
+    assert by_id["claude"]["state"] == "needs_key"
 
 
-def test_claude_status_ready_when_authenticated(tmp_path, monkeypatch) -> None:
+@pytest.fixture
+def provider_keys(monkeypatch) -> dict[str, str]:
+    keys: dict[str, str] = {}
+    monkeypatch.setattr("marginalia.config.read_secret", keys.get)
+    monkeypatch.setattr("marginalia.config.write_secret", keys.__setitem__)
+    monkeypatch.setattr("marginalia.api.providers.write_secret", keys.__setitem__)
+    return keys
+
+
+@pytest.mark.parametrize("status", (200, 401, 404, 503))
+def test_claude_provider_reports_api_key_and_model_status(tmp_path, monkeypatch, provider_keys, status) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "providers.toml").write_text(
-        '[[providers]]\nid="claude"\ndisplay_name="Claude"\nkind="cloud"\ndefault_model="claude-sonnet-4-6"\n',
+        '[[providers]]\nid="claude"\ndisplay_name="Claude (cloud, subscription)"\nkind="cloud"\n',
         encoding="utf-8",
     )
-    monkeypatch.setattr("marginalia.api.providers.is_claude_authenticated", lambda: True)
+
+    def get_model(key: str, model: str) -> str:
+        assert key == "claude-test-key"
+        assert model == "claude-sonnet-4-6"
+        if status != 200:
+            request = httpx.Request("GET", "https://api.anthropic.com/v1/models/claude-sonnet-4-6")
+            response = httpx.Response(status, request=request)
+            response.raise_for_status()
+        return model
+
+    monkeypatch.setattr("marginalia.api.providers.get_claude_model", get_model)
     client = TestClient(app)
-    claude = client.get("/api/providers/status").json()["providers"][0]
-    assert claude["state"] == "ready"  # credential detected → signed in
+    assert client.get("/api/providers/status").json()["providers"][0]["state"] == "needs_key"
+    response = client.post("/api/providers/claude/key", json={"api_key": "claude-test-key"})
+    assert response.status_code == 200
+    assert provider_keys["api-key:claude"] == "claude-test-key"
+    assert "claude-test-key" not in response.text
+    result = response.json()
+    assert result["display_name"] == "Claude (cloud)"
+    assert result["state"] == {200: "ready", 401: "invalid_key", 404: "no_model", 503: "unreachable"}[status]
 
 
-def test_claude_auth_detects_env_token(monkeypatch) -> None:
-    from marginalia.claude_auth import is_claude_authenticated
+def test_legacy_api_keys_migrate_at_startup_without_leaking(tmp_path, monkeypatch, provider_keys) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(
+        json.dumps({"api_keys": {"gemini": "legacy-gemini"}, "scan_folder": "folder"}), encoding="utf-8"
+    )
+    with TestClient(app) as client:
+        for response in (
+            client.get("/api/settings"),
+            client.put("/api/settings", json={"scan_folder": "new-folder"}),
+            client.post("/api/providers/select", json={"provider_id": "gemini"}),
+        ):
+            assert response.status_code == 200
+            assert "api_keys" not in response.json()
+            assert "legacy-gemini" not in response.text
+    assert provider_keys["api-key:gemini"] == "legacy-gemini"
+    assert "legacy-gemini" not in settings.read_text(encoding="utf-8")
 
-    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "stub-token")
-    assert is_claude_authenticated() is True
+
+def test_bom_settings_are_read_and_migrated(tmp_path, monkeypatch, provider_keys) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    original = {"api_keys": {"gemini": "legacy-gemini"}, "scan_folder": "original-folder"}
+    settings.write_text(json.dumps(original), encoding="utf-8-sig")
+
+    assert TestClient(app).get("/api/settings").json()["scan_folder"] == "original-folder"
+    with TestClient(app) as client:
+        response = client.get("/api/settings")
+        assert response.json()["scan_folder"] == "original-folder"
+        assert "legacy-gemini" not in response.text
+
+    assert provider_keys["api-key:gemini"] == "legacy-gemini"
+    assert json.loads(settings.read_text(encoding="utf-8")) == {"scan_folder": "original-folder"}
 
 
-def test_set_cloud_key_makes_gemini_ready(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "original",
+    (
+        b'{"api_keys": {"gemini": "truncated-secret"}',
+        b'[{"api_keys": {"gemini":"malformed-root"}}]',
+        b'{"scan_folder": [], "api_keys": {"gemini":"malformed-settings"}}',
+        b'{"api_keys": {"gemini": {"value":"malformed-keys"}}}',
+        b'{"api_keys":{"gemini":"bad-encoding"}}\xff',
+        b'{"api_keys":{"gemini":"non-standard-json"}, "extra": NaN}',
+    ),
+)
+def test_settings_writes_protect_invalid_files(tmp_path, monkeypatch, provider_keys, original) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_bytes(original)
+
+    with TestClient(app) as client:
+        assert client.get("/api/settings").json()["scan_folder"] is None
+        _assert_settings_write_conflicts(client)
+    assert provider_keys == {}
+    assert settings.read_bytes() == original
+
+
+def test_settings_writes_protect_unreadable_files(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    original = b'{"scan_folder":"old"}'
+    settings.write_bytes(original)
+    read_text = Path.read_text
+
+    def inaccessible(path, *args, **kwargs):
+        if path.resolve() == settings:
+            raise PermissionError("fixture settings cannot be read")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", inaccessible)
+    with TestClient(app) as client:
+        assert client.get("/api/settings").json()["scan_folder"] is None
+        _assert_settings_write_conflicts(client)
+    assert settings.read_bytes() == original
+
+
+def test_settings_writes_preserve_readable_file_on_replace_failure(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    original = b'{"scan_folder":"old"}'
+    settings.write_bytes(original)
+
+    def prevent_replace(_source, _destination):
+        raise PermissionError("fixture settings cannot be replaced")
+
+    monkeypatch.setattr("marginalia.config.os.replace", prevent_replace)
+    with TestClient(app) as client:
+        assert client.get("/api/settings").json()["scan_folder"] == "old"
+        _assert_settings_write_conflicts(client)
+    assert settings.read_bytes() == original
+    assert list(settings.parent.iterdir()) == [settings]
+
+
+def _assert_settings_write_conflicts(client: TestClient) -> None:
+    for body in ({"scan_folder": "new"}, {"vault_path": "new"}):
+        response = client.put("/api/settings", json=body)
+        assert response.status_code == 409
+        assert "back up" in response.json()["detail"]
+    response = client.post("/api/providers/select", json={"provider_id": "gemini"})
+    assert response.status_code == 409
+    assert "back up" in response.json()["detail"]
+
+
+def test_provider_status_reports_a_pending_key_migration(tmp_path, monkeypatch, provider_keys) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    original = b'{"api_keys":{"claude":"legacy-claude-secret"}}'
+    settings.write_bytes(original)
+    (tmp_path / "providers.toml").write_text(
+        '[[providers]]\nid="claude"\ndisplay_name="Claude"\nkind="cloud"\n',
+        encoding="utf-8",
+    )
+
+    def unavailable(*_args):
+        raise CredentialStoreUnavailable("fixture store is read-only")
+
+    monkeypatch.setattr("marginalia.config.write_secret", unavailable)
+    with TestClient(app) as client:
+        response = client.get("/api/providers/status")
+        status = response.json()["providers"][0]
+        assert status["state"] == "key_migration_pending"
+        assert "restart" in status["hint"]
+        assert "legacy-claude-secret" not in response.text
+        assert "legacy-claude-secret" not in client.get("/api/settings").text
+
+    assert provider_keys == {}
+    assert settings.read_bytes() == original
+
+
+def test_key_validation_and_unavailable_store_never_echo_secrets(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "providers.toml").write_text(
+        '[[providers]]\nid="claude"\ndisplay_name="Claude"\nkind="cloud"\n',
+        encoding="utf-8",
+    )
+
+    def unavailable(*_args):
+        raise CredentialStoreUnavailable("private diagnostic")
+
+    monkeypatch.setattr("marginalia.config.read_secret", unavailable)
+    monkeypatch.setattr("marginalia.api.providers.write_secret", unavailable)
+    client = TestClient(app)
+    status = client.get("/api/providers/status")
+    assert status.json()["providers"][0]["state"] == "key_store_unavailable"
+    invalid = client.post("/api/providers/claude/key", json={"api_key": {"value": "malformed-secret"}})
+    assert invalid.status_code == 422
+    assert "malformed-secret" not in invalid.text
+    failed = client.post("/api/providers/claude/key", json={"api_key": "valid-secret"})
+    assert failed.status_code == 503
+    assert "valid-secret" not in failed.text and "private diagnostic" not in failed.text
+    assert not (tmp_path / "data" / "settings.json").exists()
+
+
+def test_set_cloud_key_makes_gemini_ready(tmp_path, monkeypatch, provider_keys) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "providers.toml").write_text(
         '[[providers]]\nid="gemini"\ndisplay_name="Gemini"\nkind="cloud"\nbase_url="https://x/v1"\n',
@@ -347,7 +528,8 @@ def test_set_cloud_key_makes_gemini_ready(tmp_path, monkeypatch) -> None:
     # vision-capable set instead of whatever Gemini's own catalogue endpoint happens to return.
     assert saved["models"] == CLOUD_MODELS["gemini"]
     assert len(saved["models"]) > 1  # a real picker, not just the default model
-    # persisted across requests (settings.json overlay)
+    assert provider_keys["api-key:gemini"] == "a-real-key"
+    # The protected store supplies the key to subsequent requests.
     assert client.get("/api/providers/status").json()["providers"][0]["state"] == "ready"
 
 
@@ -412,13 +594,13 @@ def test_providers_status_probes_concurrently(tmp_path, monkeypatch) -> None:
     assert elapsed < probe_delay * (provider_count - 1)
 
 
-def test_set_key_rejected_for_claude(tmp_path, monkeypatch) -> None:
+def test_set_key_rejected_for_local_provider(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "providers.toml").write_text(
-        '[[providers]]\nid="claude"\ndisplay_name="Claude"\nkind="cloud"\n', encoding="utf-8"
+        '[[providers]]\nid="ollama"\ndisplay_name="Ollama"\nkind="local"\n', encoding="utf-8"
     )
     client = TestClient(app)
-    assert client.post("/api/providers/claude/key", json={"api_key": "x"}).status_code == 400
+    assert client.post("/api/providers/ollama/key", json={"api_key": "x"}).status_code == 400
 
 
 def test_load_on_unsupported_provider_is_501(tmp_path, monkeypatch) -> None:

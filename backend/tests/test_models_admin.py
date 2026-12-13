@@ -13,14 +13,6 @@ from marginalia.models_admin import cloud_models, pull_model, runtime_status
 # ── runtime_status: no base_url must never mean "ready" (BE-21) ──────────────
 
 
-def test_claude_with_no_base_url_is_reachable() -> None:
-    """Claude has no HTTP runtime to probe — presence of a default_model is enough (see claude_auth)."""
-    claude = ProviderConfig(id="claude", display_name="Claude", kind="cloud", default_model="claude-sonnet-4-6")
-    reachable, models = runtime_status(claude)
-    assert reachable is True
-    assert models == ["claude-sonnet-4-6"]
-
-
 def test_misconfigured_local_provider_with_no_base_url_is_not_ready() -> None:
     """BE-21: a non-Claude entry with a missing base_url is broken config, not a healthy provider."""
     broken = ProviderConfig(id="ollama", display_name="Ollama", kind="local", base_url=None)
