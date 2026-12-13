@@ -8,6 +8,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
+from marginalia import config
 from marginalia.api.schemas import (
     KeyBody,
     ProviderOut,
@@ -23,6 +24,7 @@ from marginalia.config import (
     PLACEHOLDER_API_KEY_PREFIX,
     ProviderConfig,
     Settings,
+    has_pending_api_key_migration,
     load_providers,
     load_settings,
     provider_key_name,
@@ -46,6 +48,16 @@ from marginalia.ocr.anthropic import DEFAULT_CLAUDE_MODEL, get_claude_model
 router = APIRouter()
 
 
+def _save_settings(settings: Settings) -> None:
+    try:
+        save_settings(settings)
+    except config.SettingsFileError:
+        raise HTTPException(
+            status_code=409,
+            detail="Could not save settings. Repair or back up and move data/settings.json, then try again.",
+        ) from None
+
+
 @router.get("/settings")
 def read_settings() -> Settings:
     return load_settings()
@@ -56,7 +68,7 @@ def write_settings(update: SettingsUpdate) -> Settings:
     data = load_settings().model_dump()
     data.update(update.model_dump(exclude_none=True))
     settings = Settings(**data)
-    save_settings(settings)
+    _save_settings(settings)
     return settings
 
 
@@ -112,6 +124,13 @@ def _provider_status(provider: ProviderConfig, settings: Settings) -> ProviderSt
         if not provider.api_key:
             if provider.credentials_unavailable:
                 return status(False, [], "key_store_unavailable", "Unlock or enable your OS credential store.")
+            if has_pending_api_key_migration(provider.id):
+                return status(
+                    False,
+                    [],
+                    "key_migration_pending",
+                    "Unlock or enable your OS credential store, then restart to migrate your saved key.",
+                )
             return status(False, [], "needs_key", "Add your API key.")
         if provider.id == "claude":
             state, models, hint = _probe_claude(provider.api_key, current or DEFAULT_CLAUDE_MODEL)
@@ -158,7 +177,7 @@ def select_provider(body: SelectProvider) -> Settings:
     settings.active_provider = body.provider_id
     if body.model:
         settings.active_model = body.model
-    save_settings(settings)
+    _save_settings(settings)
     return settings
 
 

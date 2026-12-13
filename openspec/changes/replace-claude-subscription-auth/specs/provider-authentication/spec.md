@@ -42,3 +42,24 @@ The application SHALL migrate legacy UI-entered provider keys from the settings 
 - **WHEN** protected credential storage is unavailable during migration
 - **THEN** the application retains the legacy key in the settings file for a later migration attempt
 - **AND** does not expose it through the settings API
+
+#### Scenario: Settings start with a UTF-8 byte order mark
+
+- **WHEN** a valid UTF-8 settings file begins with a byte order mark and contains legacy keys
+- **THEN** the application reads the settings and migrates those keys under the same rules as a file without a byte order mark
+
+#### Scenario: The credential store accepts reads but rejects migration writes
+
+- **WHEN** a provider's API key remains in legacy settings after a failed migration, and no usable copy is available from the protected store or manual configuration
+- **THEN** the provider status reports `key_migration_pending` and tells the user to enable or unlock the OS credential store and restart the app
+- **AND** neither the legacy key nor its value is returned or used for OCR
+
+### Requirement: Preserve unreadable settings until they can be recovered
+
+A missing settings file SHALL use defaults and permit an initial settings write. Existing settings that are unreadable, invalid UTF-8, invalid JSON, or malformed for the settings schema SHALL be left unchanged by startup migration. Reads SHALL return safe defaults. Writes to that settings file SHALL return HTTP 409 with an actionable recovery message and preserve the original bytes.
+
+#### Scenario: Save settings after a failed read
+
+- **WHEN** the user updates settings or selects a provider while the existing file cannot be read or validated
+- **THEN** the application returns HTTP 409 and explains how to recover the existing settings file
+- **AND** does not rewrite, remove, or expose the original file

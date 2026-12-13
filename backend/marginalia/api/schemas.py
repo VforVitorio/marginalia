@@ -39,7 +39,7 @@ class ProviderStatus(BaseModel):
     """Live status of one provider as seen by the UI.
 
     ``state`` vocabulary: ``ready`` | ``no_model`` | ``unreachable`` | ``needs_key`` | ``invalid_key`` |
-    ``key_store_unavailable`` | ``unknown``. An invalid key was rejected by the provider.
+    ``key_store_unavailable`` | ``key_migration_pending`` | ``unknown``.
     ``hint`` is a human-readable next step shown when the provider is not ready.
     """
 

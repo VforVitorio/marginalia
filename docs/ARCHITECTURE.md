@@ -128,8 +128,10 @@ keys when the operating system credential store is unavailable. The UI saves new
 Credential Manager, macOS Keychain, or Linux Secret Service. Each Marginalia installation uses its own
 credential namespace. An existing UI key takes precedence over a key in `providers.toml`.
 `data/settings.json` holds the vault path, active provider and model, and export strategies. On upgrade,
-legacy UI keys move into the operating system store on startup. If migration fails, the original keys
-remain on disk for another attempt. The settings API never returns them.
+legacy UI keys move into the operating system store on startup. If migration is blocked, the original
+keys remain on disk and the affected provider explains how to retry the migration. The settings API
+never returns them. Unreadable or invalid settings return defaults on reads and block writes with
+HTTP 409. Repair the file or back it up and move it aside before saving new settings.
 
 ## 8. Serving model
 

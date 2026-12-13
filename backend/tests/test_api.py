@@ -371,6 +371,122 @@ def test_legacy_api_keys_migrate_at_startup_without_leaking(tmp_path, monkeypatc
     assert "legacy-gemini" not in settings.read_text(encoding="utf-8")
 
 
+def test_bom_settings_are_read_and_migrated(tmp_path, monkeypatch, provider_keys) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    original = {"api_keys": {"gemini": "legacy-gemini"}, "scan_folder": "original-folder"}
+    settings.write_text(json.dumps(original), encoding="utf-8-sig")
+
+    assert TestClient(app).get("/api/settings").json()["scan_folder"] == "original-folder"
+    with TestClient(app) as client:
+        response = client.get("/api/settings")
+        assert response.json()["scan_folder"] == "original-folder"
+        assert "legacy-gemini" not in response.text
+
+    assert provider_keys["api-key:gemini"] == "legacy-gemini"
+    assert json.loads(settings.read_text(encoding="utf-8")) == {"scan_folder": "original-folder"}
+
+
+@pytest.mark.parametrize(
+    "original",
+    (
+        b'{"api_keys": {"gemini": "truncated-secret"}',
+        b'[{"api_keys": {"gemini":"malformed-root"}}]',
+        b'{"scan_folder": [], "api_keys": {"gemini":"malformed-settings"}}',
+        b'{"api_keys": {"gemini": {"value":"malformed-keys"}}}',
+        b'{"api_keys":{"gemini":"bad-encoding"}}\xff',
+        b'{"api_keys":{"gemini":"non-standard-json"}, "extra": NaN}',
+    ),
+)
+def test_settings_writes_protect_invalid_files(tmp_path, monkeypatch, provider_keys, original) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_bytes(original)
+
+    with TestClient(app) as client:
+        assert client.get("/api/settings").json()["scan_folder"] is None
+        _assert_settings_write_conflicts(client)
+    assert provider_keys == {}
+    assert settings.read_bytes() == original
+
+
+def test_settings_writes_protect_unreadable_files(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    original = b'{"scan_folder":"old"}'
+    settings.write_bytes(original)
+    read_text = Path.read_text
+
+    def inaccessible(path, *args, **kwargs):
+        if path.resolve() == settings:
+            raise PermissionError("fixture settings cannot be read")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", inaccessible)
+    with TestClient(app) as client:
+        assert client.get("/api/settings").json()["scan_folder"] is None
+        _assert_settings_write_conflicts(client)
+    assert settings.read_bytes() == original
+
+
+def test_settings_writes_preserve_readable_file_on_replace_failure(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    original = b'{"scan_folder":"old"}'
+    settings.write_bytes(original)
+
+    def prevent_replace(_source, _destination):
+        raise PermissionError("fixture settings cannot be replaced")
+
+    monkeypatch.setattr("marginalia.config.os.replace", prevent_replace)
+    with TestClient(app) as client:
+        assert client.get("/api/settings").json()["scan_folder"] == "old"
+        _assert_settings_write_conflicts(client)
+    assert settings.read_bytes() == original
+    assert list(settings.parent.iterdir()) == [settings]
+
+
+def _assert_settings_write_conflicts(client: TestClient) -> None:
+    for body in ({"scan_folder": "new"}, {"vault_path": "new"}):
+        response = client.put("/api/settings", json=body)
+        assert response.status_code == 409
+        assert "back up" in response.json()["detail"]
+    response = client.post("/api/providers/select", json={"provider_id": "gemini"})
+    assert response.status_code == 409
+    assert "back up" in response.json()["detail"]
+
+
+def test_provider_status_reports_a_pending_key_migration(tmp_path, monkeypatch, provider_keys) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    original = b'{"api_keys":{"claude":"legacy-claude-secret"}}'
+    settings.write_bytes(original)
+    (tmp_path / "providers.toml").write_text(
+        '[[providers]]\nid="claude"\ndisplay_name="Claude"\nkind="cloud"\n',
+        encoding="utf-8",
+    )
+
+    def unavailable(*_args):
+        raise CredentialStoreUnavailable("fixture store is read-only")
+
+    monkeypatch.setattr("marginalia.config.write_secret", unavailable)
+    with TestClient(app) as client:
+        response = client.get("/api/providers/status")
+        status = response.json()["providers"][0]
+        assert status["state"] == "key_migration_pending"
+        assert "restart" in status["hint"]
+        assert "legacy-claude-secret" not in response.text
+        assert "legacy-claude-secret" not in client.get("/api/settings").text
+
+    assert provider_keys == {}
+    assert settings.read_bytes() == original
+
+
 def test_key_validation_and_unavailable_store_never_echo_secrets(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "providers.toml").write_text(

@@ -40,6 +40,7 @@ export type ProviderState =
   | "needs_key"
   | "invalid_key"
   | "key_store_unavailable"
+  | "key_migration_pending"
   | "unknown";
 
 export interface ProviderStatus {

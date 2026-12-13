@@ -24,3 +24,9 @@
 
 - [x] 5.1 Update provider configuration examples and architecture documentation; verify every documented auth path matches the implementation.
 - [x] 5.2 Run backend and frontend required checks, then exercise import, local OCR, review, and Markdown export through the real app and verify no secrets appear in responses or logs.
+
+## 6. Preserve settings and credentials during recovery
+
+- [x] 6.1 Verify UTF-8 BOM settings migrate successfully, and malformed, truncated, or unreadable settings survive startup and every settings write byte for byte.
+- [x] 6.2 Verify a readable credential store that rejects migration writes leaves the legacy key on disk and returns an actionable, secret-free provider state.
+- [x] 6.3 Repeat strict validation, the frozen runtime sync, and actual local PDF, OCR, review, and Markdown export checks after the recovery changes.

@@ -44,3 +44,12 @@
 3. Replace the Claude SDK adapter and status probe with Anthropic Messages API requests.
 4. Remove the SDK dependency and MCP constraint, add direct multipart support, regenerate the lockfile, and compare clean install size.
 5. Keep the old settings keys untouched if credential-store migration fails; ask the user to configure a supported credential store or re-enter the key.
+
+## Settings recovery
+
+Settings are decoded as UTF-8 with an optional byte order mark and validated before migration or
+replacement. Missing settings can be initialized. A failed read of an existing file returns defaults
+to readers and blocks update routes with HTTP 409 so the original bytes remain available for recovery.
+A legacy key that could not be moved to a readable credential store leaves that provider in
+`key_migration_pending` when no protected or manually configured key is available. The UI offers
+an OS credential store and restart hint without making the legacy key available to OCR.

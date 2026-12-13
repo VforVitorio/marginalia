@@ -13,8 +13,9 @@ import tomllib
 from pathlib import Path
 from tempfile import mkstemp
 from threading import Lock
+from typing import Never
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 from marginalia.credentials import CredentialStoreUnavailable, read_secret, write_secret
 
@@ -119,25 +120,61 @@ def resolve_provider_credentials(provider: ProviderConfig) -> ProviderConfig:
     return provider.model_copy(update={"api_key": key})
 
 
-def _read_settings_object(path: Path) -> dict:
+class SettingsFileError(OSError):
+    """Existing settings are invalid or cannot be read or written."""
+
+
+def _reject_json_constant(_: str) -> Never:
+    raise ValueError("Non-standard JSON value in settings.")
+
+
+def _read_settings_file(path: Path) -> tuple[Settings, dict]:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
-        return {}
-    return raw if isinstance(raw, dict) else {}
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise SettingsFileError("The settings link points to a missing file.") from None
+        return Settings(), {}
+    except (OSError, UnicodeError):
+        raise SettingsFileError("Could not read the settings file.") from None
+
+    try:
+        raw = json.loads(text, parse_constant=_reject_json_constant)
+        if not isinstance(raw, dict):
+            raise ValueError("Expected a JSON object in settings.")
+        keys = raw.get("api_keys", {})
+        if not isinstance(keys, dict) or not all(isinstance(value, str) for value in keys.values()):
+            raise ValueError("Invalid legacy provider keys in settings.")
+        return Settings.model_validate(raw), raw
+    except (ValueError, RecursionError):
+        raise SettingsFileError("Malformed settings file.") from None
+
+
+def has_pending_api_key_migration(provider_id: str, path: Path = SETTINGS_PATH) -> bool:
+    """Check for a legacy key without exposing it to provider resolution."""
+    try:
+        _, raw = _read_settings_file(path)
+    except SettingsFileError:
+        return False
+
+    key = raw.get("api_keys", {}).get(provider_id, "").strip()
+    return bool(key) and not key.startswith(PLACEHOLDER_API_KEY_PREFIX)
 
 
 def migrate_legacy_api_keys(path: Path = SETTINGS_PATH) -> None:
     """Move legacy UI keys into protected storage before rewriting the settings file."""
     with _settings_lock:
         try:
-            raw = _read_settings_object(path)
-            keys = raw.get("api_keys")
-            if not isinstance(keys, dict):
-                return
-            for provider_id, key in keys.items():
-                if not isinstance(key, str):
-                    return  # Keep a malformed legacy key for manual recovery.
+            _, raw = _read_settings_file(path)
+        except SettingsFileError:
+            logger.warning("Skipped OCR key migration. Recover data/settings.json before restarting.")
+            return
+
+        if "api_keys" not in raw:
+            return
+
+        try:
+            for provider_id, key in raw["api_keys"].items():
                 if key:
                     name = provider_key_name(provider_id)
                     # Preserve newer values from earlier partial migrations or credential updates.
@@ -150,35 +187,28 @@ def migrate_legacy_api_keys(path: Path = SETTINGS_PATH) -> None:
 
 
 def load_settings(path: Path = SETTINGS_PATH) -> Settings:
-    """Read the user's choices. Defaults if nothing has been saved yet, or if the file is corrupt.
-
-    BE-12: every route that touches settings calls this, so a malformed ``settings.json`` (a crash
-    mid-write predating ``write_text_atomic``, or manual editing) must not 500 every endpoint in the
-    app. ``model_validate_json`` raises ``ValidationError`` for both invalid JSON syntax and schema
-    mismatches (pydantic v2 wraps the JSON parser's errors the same way), so catching just that one
-    exception type covers both failure shapes. Losing the user's saved choices is an acceptable
-    trade for keeping the app usable — the alternative is bricking it until they hand-delete a file
-    they were promised never to touch.
-    """
-    if not path.exists():
-        return Settings()
+    """Read settings. Use defaults until an unreadable or damaged file can be recovered."""
     try:
-        return Settings.model_validate_json(path.read_text(encoding="utf-8"))
-    except ValidationError:
-        logger.warning("Corrupt settings.json at %s — falling back to defaults.", path)
+        settings, _ = _read_settings_file(path)
+    except SettingsFileError:
+        logger.warning("Could not load settings.json. Using defaults without modifying the file.")
         return Settings()
+    return settings
 
 
 def save_settings(settings: Settings, path: Path = SETTINGS_PATH) -> None:
-    """Persist the user's choices (the UI calls this whenever something changes)."""
+    """Persist preferences, preserving unreadable settings and unmigrated legacy keys."""
     with _settings_lock:
+        _, existing = _read_settings_file(path)
         data = settings.model_dump()
-        legacy = _read_settings_object(path)
-        if "api_keys" in legacy:
+        if "api_keys" in existing:
             # Settings edits must not discard legacy keys after a failed migration.
-            data["api_keys"] = legacy["api_keys"]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        write_text_atomic(path, json.dumps(data, indent=2))
+            data["api_keys"] = existing["api_keys"]
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_text_atomic(path, json.dumps(data, indent=2))
+        except OSError:
+            raise SettingsFileError("Could not write the settings file.") from None
 
 
 def write_text_atomic(path: Path, text: str, *, encoding: str = "utf-8") -> None:

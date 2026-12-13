@@ -212,7 +212,7 @@ function ProviderRow({ provider, isActive, disabled, onSelect, onRefresh }: Prov
             {provider.display_name}
             {isActive && <CheckIcon />}
           </div>
-          <div className="text-xs text-muted truncate">
+          <div className={`text-xs text-muted ${provider.state === "key_migration_pending" ? "break-words" : "truncate"}`}>
             {(provider.state === "ready" ? provider.current_model : provider.hint) || stateLabel(provider.state)}
           </div>
         </button>
@@ -605,6 +605,7 @@ function stateLabel(state: ProviderState): string {
     needs_key: "Needs an API key",
     invalid_key: "API key rejected",
     key_store_unavailable: "Credential store unavailable",
+    key_migration_pending: "Saved key migration pending",
     unknown: "Status unknown",
   };
   return labels[state];
