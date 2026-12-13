@@ -13,6 +13,7 @@ from typing import Final
 
 import httpx
 
+from marginalia.chatgpt_accounts import ChatGPTError
 from marginalia.jobs.store import JobStore
 from marginalia.ocr.engine import OCREngine, OCRStreamError, has_ocr_model
 from marginalia.ocr.prompts import HANDWRITING_PROMPT
@@ -108,6 +109,9 @@ async def run_ocr(
             yield {"type": "page_done", "index": page.index, "markdown": markdown}
         store.set_status(job_id, "done")
         yield {"type": "job_done"}
+    except ChatGPTError as exc:
+        store.set_status(job_id, "error")
+        yield {"type": "error", "message": str(exc)}
     except Exception as exc:  # OCR calls external engines; surface a failure instead of crashing the stream
         # Log the full exception server-side; send the client a named-if-possible message (BE-15).
         logger.exception("OCR failed for job %s", job_id)

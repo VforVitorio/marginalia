@@ -17,6 +17,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
+  CHATGPT_PROVIDER_ID,
   getLoadableModels,
   loadModel,
   pullModel,
@@ -25,25 +26,28 @@ import {
   type ProviderStatus,
   type PullEvent,
 } from "../api/client";
+import { ChatGPTPanel } from "./ChatGPTPanel";
 import { PanelError } from "./PanelError";
 import { Spinner } from "./Spinner";
 
 interface ProviderPickerProps {
   status: ProviderStatus[] | null;
   active: string | null;
+  activeAccountId: string | null;
   loading: boolean;
   /** True while a provider/model selection is in flight (App.handleProviderSelect). */
   selecting: boolean;
   /** Error from the last failed selection, or null. Cleared on the next attempt. */
   selectError: string | null;
   /** Resolves to whether the selection succeeded, so the popover only closes on success. */
-  onSelect: (providerId: string, model?: string) => Promise<boolean>;
+  onSelect: (providerId: string, model?: string, accountId?: string) => Promise<boolean>;
   onRefresh: () => Promise<void>;
 }
 
 export function ProviderPicker({
   status,
   active,
+  activeAccountId,
   loading,
   selecting,
   selectError,
@@ -54,6 +58,9 @@ export function ProviderPicker({
   const [refreshing, setRefreshing] = useState(false);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const activeProvider = status?.find((p) => p.id === active) ?? null;
+  const activeModel = activeProvider?.current_model
+    ? activeProvider.model_names?.[activeProvider.current_model] ?? activeProvider.current_model
+    : null;
 
   // Escape closes the popover and returns focus to the toggle (WCAG 2.1.2/2.4.3).
   useEffect(() => {
@@ -86,7 +93,7 @@ export function ProviderPicker({
   }
 
   return (
-    <div className="relative">
+    <div className="sm:relative">
       <button
         ref={toggleRef}
         className="btn-secondary flex items-center gap-2 text-sm"
@@ -97,36 +104,52 @@ export function ProviderPicker({
         disabled={loading}
       >
         <ProviderKindIcon kind={activeProvider?.kind ?? "local"} />
-        <span className="max-w-[150px] truncate font-medium text-primary">
+        <span className="max-w-[110px] truncate font-medium text-primary sm:max-w-[150px]">
           {loading
             ? "Loading…"
             : activeProvider
-              ? `${activeProvider.display_name}${activeProvider.current_model ? ` · ${activeProvider.current_model}` : ""}`
+              ? `${activeProvider.display_name}${activeModel ? ` · ${activeModel}` : ""}`
               : "Choose provider"}
         </span>
         {activeProvider && <span className={`status-dot ${dotClass(activeProvider.state)}`} />}
         <ChevronIcon open={open} />
       </button>
 
-      {open && (
-        <div
-          id="provider-panel"
-          aria-label="OCR providers"
-          aria-busy={refreshing || selecting}
-          className="absolute right-0 top-10 z-50 w-80 rounded-xl border border-default bg-surface shadow-warm-lg overflow-hidden"
-        >
-          <PanelHeader refreshing={refreshing} selecting={selecting} onRefresh={handleRefresh} />
+      {/* On mobile, use the header's right edge and the toggle's natural position in the wrapped row. */}
+      <div
+        id="provider-panel"
+        aria-label="OCR providers"
+        aria-busy={refreshing || selecting}
+        hidden={!open}
+        className="absolute right-4 z-50 mt-1 max-h-[calc(100dvh_-_6rem)] w-80 max-w-[calc(100%_-_2rem)] overflow-y-auto overscroll-contain rounded-xl border border-default bg-surface shadow-warm-lg sm:right-0 sm:top-10 sm:mt-0 sm:max-w-none"
+      >
+        <PanelHeader refreshing={refreshing} selecting={selecting} onRefresh={handleRefresh} />
 
-          {selectError && (
-            <div className="px-3 pt-2">
-              <PanelError message={selectError} />
-            </div>
-          )}
+        {selectError && (
+          <div className="px-3 pt-2">
+            <PanelError message={selectError} />
+          </div>
+        )}
 
-          {status ? (
-            <ul className={`py-1 max-h-[26rem] overflow-y-auto ${selecting ? "opacity-60" : ""}`}>
-              {status.map((provider) => (
-                <li key={provider.id}>
+        {status ? (
+          <ul className={`py-1 max-h-[26rem] overflow-y-auto ${selecting ? "opacity-60" : ""}`}>
+            {status.filter((provider) => open || provider.id === CHATGPT_PROVIDER_ID).map((provider) => (
+              <li key={provider.id}>
+                {provider.id === CHATGPT_PROVIDER_ID ? (
+                  <ChatGPTPanel
+                    provider={provider}
+                    activeAccountId={active === CHATGPT_PROVIDER_ID ? activeAccountId : null}
+                    disabled={selecting}
+                    onSelect={async (accountId, model) => {
+                      const ok = await onSelect(provider.id, model, accountId);
+                      if (ok && model) {
+                        setOpen(false);
+                        toggleRef.current?.focus();
+                      }
+                    }}
+                    onRefresh={onRefresh}
+                  />
+                ) : (
                   <ProviderRow
                     provider={provider}
                     isActive={provider.id === active}
@@ -137,24 +160,24 @@ export function ProviderPicker({
                     }}
                     onRefresh={onRefresh}
                   />
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <div className="px-4 py-6 flex flex-col items-center gap-2 text-center">
-              <p className="text-xs text-secondary">Cannot reach the backend — is it running?</p>
-              <button
-                type="button"
-                className="btn-secondary text-xs px-3 py-1.5"
-                onClick={() => void handleRefresh()}
-                disabled={refreshing}
-              >
-                {refreshing ? "Retrying…" : "Retry"}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="px-4 py-6 flex flex-col items-center gap-2 text-center">
+            <p className="text-xs text-secondary">Cannot reach the backend — is it running?</p>
+            <button
+              type="button"
+              className="btn-secondary text-xs px-3 py-1.5"
+              onClick={() => void handleRefresh()}
+              disabled={refreshing}
+            >
+              {refreshing ? "Retrying…" : "Retry"}
+            </button>
+          </div>
+        )}
+      </div>
 
       {open && (
         <div
@@ -598,7 +621,7 @@ function dotClass(state: ProviderState): string {
 }
 
 function stateLabel(state: ProviderState): string {
-  const labels: Record<ProviderState, string> = {
+  const labels: Partial<Record<ProviderState, string>> = {
     ready: "Ready",
     no_model: "No model loaded",
     unreachable: "Not reachable",
@@ -608,7 +631,7 @@ function stateLabel(state: ProviderState): string {
     key_migration_pending: "Saved key migration pending",
     unknown: "Status unknown",
   };
-  return labels[state];
+  return labels[state] ?? "Status unknown";
 }
 
 function ProviderKindIcon({ kind }: { kind: "local" | "cloud" }) {

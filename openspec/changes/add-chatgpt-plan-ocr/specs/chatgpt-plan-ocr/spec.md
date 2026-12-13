@@ -88,21 +88,29 @@ The application SHALL refresh each ChatGPT account session before its access tok
 - **THEN** each operation preserves unrelated account registrations
 - **AND** a later write does not restore tokens removed by a completed sign-out
 
-#### Scenario: A refresh completes after sign-out
+#### Scenario: Sign-out overlaps token refresh
 
-- **WHEN** a refresh request returns after its account has been signed out
-- **THEN** the application discards the stale refresh result
-- **AND** does not restore the signed-out tokens
+- **WHEN** the user disconnects a ChatGPT account with a refresh request in flight
+- **THEN** the application waits for that refresh without saving or using its replacement tokens
+- **AND** attempts to revoke the saved renewable token and any distinct renewable token returned by the refresh
+- **AND** reports unconfirmed revocation if any revocation attempt fails
 
 ### Requirement: Revoke a ChatGPT session on sign-out
 
-The application SHALL attempt to revoke a ChatGPT renewable session when the user signs out. It SHALL remove local tokens for that registration and keep other registrations unchanged.
+When the user signs out, the application SHALL block new plan requests for the selected registration until sign-out finishes. It SHALL close in-flight Responses streams and wait for any active refresh before attempting revocation. It SHALL attempt to revoke the saved renewable token and any distinct renewable token returned by the refresh. It SHALL remove the selected registration's local tokens after the revocation attempts and keep other registrations unchanged.
 
 #### Scenario: Sign out
 
 - **WHEN** the user disconnects a ChatGPT account
-- **THEN** the application attempts to revoke its renewable session
-- **AND** stops using and removes its local tokens without deleting another account's credentials
+- **THEN** the application stops issuing requests with that account's session
+- **AND** attempts to revoke its renewable session before removing its local tokens
+
+#### Scenario: Sign out during OCR
+
+- **WHEN** the user disconnects a ChatGPT account with a Responses stream in flight
+- **THEN** the application closes the stream before attempting revocation and emits no further deltas from it
+- **AND** leaves the interrupted page incomplete with its saved account and model binding
+- **AND** rejects new plan requests for that account while sign-out is in progress
 
 #### Scenario: Remote revocation is unavailable
 

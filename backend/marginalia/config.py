@@ -22,6 +22,8 @@ from marginalia.credentials import CredentialStoreUnavailable, read_secret, writ
 logger = logging.getLogger(__name__)
 _settings_lock = Lock()
 PLACEHOLDER_API_KEY_PREFIX = "PUT_YOUR"
+CHATGPT_PROVIDER_ID = "chatgpt"
+CHATGPT_PROVIDER_NAME = "ChatGPT plan"
 
 
 def _resolve_home_dir(env_value: str | None) -> Path | None:
@@ -90,14 +92,17 @@ class Settings(BaseModel):
 
 
 def load_providers(path: Path = PROVIDERS_PATH) -> list[ProviderConfig]:
-    """Read the provider catalogue. Empty list if the file does not exist yet."""
-    if not path.exists():
-        return []
-    raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    providers = [ProviderConfig(**entry) for entry in raw.get("providers", [])]
+    """Read configured providers and append the built-in ChatGPT plan provider."""
+    raw = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    providers = [
+        ProviderConfig(**entry) for entry in raw.get("providers", []) if entry.get("id") != CHATGPT_PROVIDER_ID
+    ]
     for provider in providers:
         if provider.id == "claude" and provider.display_name == "Claude (cloud, subscription)":
             provider.display_name = "Claude (cloud)"
+    providers.append(
+        ProviderConfig(id=CHATGPT_PROVIDER_ID, display_name=CHATGPT_PROVIDER_NAME, kind="cloud", requires_account=True)
+    )
     return providers
 
 
@@ -108,7 +113,7 @@ def provider_key_name(provider_id: str) -> str:
 
 def resolve_provider_credentials(provider: ProviderConfig) -> ProviderConfig:
     """Overlay a protected UI key on the catalogue's optional manually configured key."""
-    if provider.kind != "cloud":
+    if provider.kind != "cloud" or provider.id == CHATGPT_PROVIDER_ID:
         return provider
     static_key = provider.api_key
     if static_key and static_key.startswith(PLACEHOLDER_API_KEY_PREFIX):

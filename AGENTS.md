@@ -18,7 +18,7 @@ Marginalia is a local app that turns handwritten PDFs into Markdown. It imports 
 | Backend tests | pytest and pytest-asyncio |
 | PDF rendering | PyMuPDF |
 | Local OCR | Qwen3-VL through Ollama or LM Studio |
-| Cloud OCR | Anthropic Messages API and OpenAI-compatible Gemini endpoint |
+| Cloud OCR | Anthropic Messages, Gemini API, and ChatGPT plan via the public Responses API (preview) |
 | Export | Jinja2 templates |
 | Frontend | Vite, React, TypeScript, Tailwind, Web Animations API |
 | Streaming | FastAPI `StreamingResponse` with SSE |

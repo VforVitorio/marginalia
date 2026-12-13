@@ -37,6 +37,15 @@ class ProvidersOut(BaseModel):
     active: str | None
 
 
+class ChatGPTAccountOut(BaseModel):
+    """Public metadata for one saved registration."""
+
+    id: str
+    label: str
+    signed_in: bool
+    plan_enabled: bool
+
+
 class ProviderStatus(BaseModel):
     """Live status of one provider as seen by the UI.
 
@@ -54,6 +63,9 @@ class ProviderStatus(BaseModel):
     state: str
     hint: str
     requires_account: bool = False
+    accounts: list[ChatGPTAccountOut] = Field(default_factory=list)
+    model_names: dict[str, str] = Field(default_factory=dict)
+    plan_notice: bool = False
 
 
 class ProvidersStatusOut(BaseModel):
@@ -71,6 +83,34 @@ class SelectProvider(BaseModel):
     provider_id: str
     model: str | None = None
     account_id: str | None = None
+
+
+class ChatGPTSignInBody(BaseModel):
+    """Start a new registration or reauthorize an existing one."""
+
+    account_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    reconsent: bool = False
+
+
+class ChatGPTSignInStart(BaseModel):
+    """Public browser URL and opaque attempt identifier."""
+
+    attempt_id: str
+    authorization_url: str
+
+
+class ChatGPTSignInStatus(BaseModel):
+    """Public result of a ChatGPT authorization attempt."""
+
+    status: str
+    message: str
+    account_id: str | None
+
+
+class ChatGPTSignOut(BaseModel):
+    """Whether OpenAI confirmed revocation after local sign-out."""
+
+    revocation_confirmed: bool
 
 
 class PullBody(BaseModel):

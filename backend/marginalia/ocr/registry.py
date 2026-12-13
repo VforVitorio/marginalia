@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from marginalia.config import ProviderConfig, load_providers, resolve_provider_credentials
+from marginalia.chatgpt_accounts import ChatGPTError, accounts
+from marginalia.config import CHATGPT_PROVIDER_ID, ProviderConfig, load_providers, resolve_provider_credentials
 from marginalia.ocr.anthropic import DEFAULT_CLAUDE_MODEL, AnthropicEngine
+from marginalia.ocr.chatgpt import ChatGPTEngine
 from marginalia.ocr.engine import EngineKind, OCREngine
 from marginalia.ocr.openai_compat import OpenAICompatEngine
 
@@ -14,6 +16,10 @@ class ProviderSelectionError(ValueError):
 
 def build_engine(provider: ProviderConfig, model: str | None = None, *, account_id: str | None = None) -> OCREngine:
     """Create the engine for a catalogue provider."""
+    if provider.id == CHATGPT_PROVIDER_ID:
+        if not account_id or not model:
+            raise ProviderSelectionError("Choose a ChatGPT account and model before running OCR.")
+        return ChatGPTEngine(account_id, model)
     if account_id is not None:
         raise ProviderSelectionError("This OCR provider does not support account selection.")
     chosen_model = model or provider.default_model
@@ -45,6 +51,15 @@ def provider_for_selection(provider_id: str, account_id: str | None) -> Provider
         raise ProviderSelectionError("The OCR job needs an account. Connect an account and choose it in Review.")
     if not provider.requires_account and account_id is not None:
         raise ProviderSelectionError("This OCR provider does not support account selection.")
+    if provider.id == CHATGPT_PROVIDER_ID and account_id is not None:
+        try:
+            account = accounts.get(account_id)
+        except ChatGPTError as exc:
+            raise ProviderSelectionError(str(exc)) from None
+        if not account.tokens:
+            raise ProviderSelectionError("Sign in to the saved ChatGPT account or choose another provider in Review.")
+        if not account.plan_enabled:
+            raise ProviderSelectionError("Enable plan use for the saved ChatGPT account or choose another provider.")
     return provider
 
 

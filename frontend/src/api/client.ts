@@ -42,6 +42,15 @@ export type ProviderState =
   | "invalid_key"
   | "key_store_unavailable"
   | "key_migration_pending"
+  | "needs_chatgpt_sign_in"
+  | "needs_chatgpt_permission"
+  | "chatgpt_ineligible"
+  | "chatgpt_usage_limit"
+  | "chatgpt_unavailable"
+  | "chatgpt_failed"
+  | "chatgpt_unsupported"
+  | "chatgpt_auth_rejected"
+  | "session_changed"
   | "unknown";
 
 export interface ProviderStatus {
@@ -54,7 +63,25 @@ export interface ProviderStatus {
   state: ProviderState;
   hint: string;
   requires_account: boolean;
+  accounts?: ChatGPTAccount[];
+  model_names?: Record<string, string>;
+  plan_notice?: boolean;
 }
+
+interface ChatGPTAccount {
+  id: string;
+  label: string;
+  signed_in: boolean;
+  plan_enabled: boolean;
+}
+
+interface ChatGPTSignInResult {
+  status: "pending" | "connected" | "permission_required" | "cancelled" | "expired" | "failed";
+  message: string;
+  account_id: string | null;
+}
+
+export const CHATGPT_PROVIDER_ID = "chatgpt";
 
 export interface ProvidersStatusResponse {
   providers: ProviderStatus[];
@@ -229,6 +256,31 @@ export async function selectProvider(req: SelectProviderRequest): Promise<Settin
 /** Live per-provider status (reachable / models loaded / next step). */
 export async function getProvidersStatus(): Promise<ProvidersStatusResponse> {
   return apiFetch<ProvidersStatusResponse>("/providers/status");
+}
+
+export function startChatGPTSignIn(accountId?: string, reconsent = false) {
+  return apiFetch<{ attempt_id: string; authorization_url: string }>("/providers/chatgpt/sign-in", {
+    method: "POST",
+    body: JSON.stringify({ account_id: accountId, reconsent }),
+  });
+}
+
+export function getChatGPTSignIn(attemptId: string, cancel = false): Promise<ChatGPTSignInResult> {
+  return apiFetch<ChatGPTSignInResult>(`/providers/chatgpt/sign-in/${encodeURIComponent(attemptId)}`, {
+    method: cancel ? "DELETE" : "GET",
+    cache: "no-store",
+  });
+}
+
+export function signOutChatGPT(accountId: string) {
+  return apiFetch<{ revocation_confirmed: boolean }>(
+    `/providers/chatgpt/accounts/${encodeURIComponent(accountId)}/session`,
+    { method: "DELETE" },
+  );
+}
+
+export function acknowledgeChatGPTPlan(): Promise<void> {
+  return apiFetch<void>("/providers/chatgpt/plan-notice", { method: "POST" });
 }
 
 /** Downloaded models the app can load headless (LM Studio); [] for other providers. */

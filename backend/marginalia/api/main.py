@@ -17,7 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from marginalia.api import jobs, paths, providers
+from marginalia.api import chatgpt, jobs, paths, providers
 from marginalia.config import migrate_legacy_api_keys
 
 
@@ -40,6 +40,7 @@ async def validation_error(request: Request, exc: RequestValidationError) -> Res
 
 
 app.include_router(providers.router, prefix="/api")
+app.include_router(chatgpt.router, prefix="/api")
 app.include_router(jobs.router, prefix="/api")
 app.include_router(paths.router, prefix="/api")
 

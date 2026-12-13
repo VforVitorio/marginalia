@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from marginalia.api.chatgpt import require_chatgpt_local
 from marginalia.api.deps import get_store
 from marginalia.api.schemas import (
     CreateJobOut,
@@ -30,7 +31,8 @@ from marginalia.api.schemas import (
     ScanOut,
 )
 from marginalia.api.sse import sse_stream
-from marginalia.config import load_settings
+from marginalia.chatgpt_accounts import ChatGPTError
+from marginalia.config import CHATGPT_PROVIDER_ID, load_settings
 from marginalia.export.service import (
     ExportCollisionError,
     ExportConflictPreview,
@@ -70,6 +72,7 @@ def scan() -> ScanOut:
 
 @router.post("/jobs")
 async def create_job(
+    request: Request,
     file: UploadFile | None = File(default=None),
     rel_path: str | None = Form(default=None),
     provider_id: str | None = Form(default=None),
@@ -78,6 +81,8 @@ async def create_job(
     store: JobStore = Depends(get_store),
 ) -> CreateJobOut:
     """Create a job from an uploaded PDF (``file``) or a scanned one (``rel_path``)."""
+    if provider_id == CHATGPT_PROVIDER_ID:
+        require_chatgpt_local(request)
     binding = await run_in_threadpool(_import_binding, provider_id, model, account_id)
     notebook = await _notebook_from_request(file, rel_path)
     # BE-05: store.create writes every page PNG + job.json; off the loop so it can't stall live SSE streams.
@@ -116,10 +121,13 @@ def get_page_image(job_id: str, index: int, store: JobStore = Depends(get_store)
 @router.get("/jobs/{job_id}/stream")
 async def stream_job(
     job_id: str,
+    request: Request,
     store: JobStore = Depends(get_store),
 ) -> StreamingResponse:
     """Send current page state and subscribe to the shared OCR runner."""
-    _load_or_404(store, job_id)  # 404 for a missing/invalid job id before opening the stream
+    record = _load_or_404(store, job_id)  # 404 for a missing/invalid job id before opening the stream
+    if record.provider_id == CHATGPT_PROVIDER_ID:
+        require_chatgpt_local(request)
     return StreamingResponse(sse_stream(tail_job(store, None, job_id)), media_type="text/event-stream")
 
 
@@ -132,7 +140,9 @@ async def stop_job(job_id: str, store: JobStore = Depends(get_store)) -> JobOut:
 
 
 @router.post("/jobs/{job_id}/resume")
-async def resume_job(job_id: str, body: ResumeJobBody, store: JobStore = Depends(get_store)) -> JobOut:
+async def resume_job(
+    job_id: str, body: ResumeJobBody, request: Request, store: JobStore = Depends(get_store)
+) -> JobOut:
     """Allow the stream to start OCR again for a stopped or failed job."""
     record = _load_or_404(store, job_id, for_review=True)
     if body.expected_binding != record.binding:
@@ -147,11 +157,13 @@ async def resume_job(job_id: str, body: ResumeJobBody, store: JobStore = Depends
     selection = body.selection or record.binding
     if selection is None:
         raise HTTPException(status_code=409, detail="Choose a provider and model before resuming this job.")
+    if CHATGPT_PROVIDER_ID in {record.provider_id, selection.provider_id}:
+        require_chatgpt_local(request)
     try:
         await run_in_threadpool(_validate_resume_selection, selection, check_model=body.selection is not None)
         _require_idle_job(record)
         resumed = store.resume(record, body.selection)
-    except (JobResumeConflictError, ProviderSelectionError) as error:
+    except (ChatGPTError, JobResumeConflictError, ProviderSelectionError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from None
     return _job_out(resumed)
 

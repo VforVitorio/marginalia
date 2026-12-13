@@ -1,4 +1,4 @@
-# marginalia — Architecture
+# Marginalia architecture
 
 Architecture decisions, data flow, and module boundaries. For each decision: what is chosen, what is
 rejected, and why. Working conventions live in [AGENTS.md](../AGENTS.md); the MVP scope and what's parked,
@@ -8,8 +8,9 @@ in [BACKLOG.md](../BACKLOG.md).
 
 Marginalia runs locally and turns handwritten PDFs into Markdown. The app scans a folder or accepts
 a PDF by drag and drop, streams OCR page by page, and shows each transcript beside the original page
-for review. OCR can run through a local model or a cloud provider. Export writes Markdown files to a
-chosen folder, including an Obsidian vault, and preserves relative paths for folder imports.
+for review. OCR can run through a local model, a provider API key, or the ChatGPT plan preview.
+Export writes Markdown files to a chosen folder, including an Obsidian vault, and preserves relative
+paths for folder imports.
 
 Kindle Scribe PDF exports are tested. Other handwritten PDFs are potential inputs when the handwriting
 is visible on the rendered page. Exports from other devices remain unverified.
@@ -41,7 +42,8 @@ is visible on the rendered page. Exports from other devices remain unverified.
 ```
 
 A job's live state lives in `data/jobs/{id}/`. The `job.json` file holds page transcriptions, OCR status,
-and the selected provider. Each `page_n.png` stores the corresponding rendered page.
+and the selected provider, model, and optional account ID. Each `page_n.png` stores the corresponding
+rendered page.
 
 ## 2. Seam 1 — `OCREngine` (interchangeable OCR backends)
 
@@ -69,9 +71,13 @@ SSE, export destinations, or FastAPI. That ignorance is the boundary that makes 
 - **`AnthropicEngine`** sends a PNG content block to the public Anthropic Messages API using
   the user's Anthropic API key. It consumes Claude's text events and requires a successful
   `message_stop` before completing a page.
+- **`ChatGPTEngine`** sends a page image to the public Responses API with the access token from
+  Sign in with ChatGPT. The loopback OAuth callback validates the registration and identity; account
+  tokens are encrypted in the local account vault. Requests use `store=false` and `stream=true`, and
+  the engine completes a page only after `response.completed`.
 
-The job runner keeps PDF rendering and persistence outside the adapters. That allows both adapters
-to stream individual pages through the same job lifecycle.
+The job runner keeps PDF rendering and persistence outside the adapters. All adapters stream
+individual pages through the same job lifecycle.
 
 
 ## 3. Seam 2 — `StructureMapper` (Markdown export paths)
@@ -123,8 +129,12 @@ no scattered panels. **Rejected:** a multi-page router (the product is linear).
 ## 6. Persistence — on-disk workspace, no database
 
 The job record stores provider, model, and optional account identifiers. The operating system credential
-store holds provider credentials. Settings in `data/settings.json` control future imports. Existing
-jobs keep their own selection when settings change.
+store holds provider credentials and the key for the encrypted ChatGPT account vault at
+`data/chatgpt/accounts.enc`. Settings in `data/settings.json` control future imports. Existing jobs keep
+their own selection when settings change.
+
+The app runs as one local Uvicorn process. Vault writes, refreshes, and active request tracking use
+in-memory locks in that process; they do not coordinate separate Marginalia processes.
 
 **No DB:** the MVP is a short, single-user, local process; files survive restarts, are inspectable, and
 `job.json` is trivial. SQLite would be infrastructure for cross-job queries the MVP doesn't make.
@@ -136,11 +146,14 @@ jobs keep their own selection when settings change.
 keys when the operating system credential store is unavailable. The UI saves new keys in Windows
 Credential Manager, macOS Keychain, or Linux Secret Service. Each Marginalia installation uses its own
 credential namespace. An existing UI key takes precedence over a key in `providers.toml`.
-`data/settings.json` holds the export destination (`vault_path`), active provider and model, and export strategies. On upgrade,
-legacy UI keys move into the operating system store on startup. If migration is blocked, the original
-keys remain on disk and the affected provider explains how to retry the migration. The settings API
-never returns them. Unreadable or invalid settings return defaults on reads and block writes with
-HTTP 409. Repair the file or back it up and move it aside before saving new settings.
+`data/settings.json` holds the export destination (`vault_path`), active provider, model and account,
+and export strategies. ChatGPT registrations use the public OAuth client documented for local
+open-source applications. The app keeps the callback on loopback and stores access, refresh, and
+identity tokens in the encrypted account vault. On upgrade, legacy UI keys move into the operating
+system store on startup. If migration is blocked, the original keys remain on disk and the affected
+provider explains how to retry the migration. The settings API never returns them. Unreadable or
+invalid settings return defaults on reads and block writes with HTTP 409. Repair the file or back it
+up and move it aside before saving new settings.
 
 ## 8. Serving model
 
@@ -158,6 +171,8 @@ background state for a flow where the import is triggered by hand anyway. The ba
 
 ```
 backend/marginalia/
+├── chatgpt_accounts.py  # encrypted ChatGPT account vault and session refresh
+├── chatgpt_oauth.py     # loopback Sign in with ChatGPT callback and validation
 ├── config.py            # settings, provider catalogue, and key migration
 ├── credentials.py       # access the user's operating system credential store
 ├── ingest/
@@ -167,6 +182,7 @@ backend/marginalia/
 │   ├── engine.py        # OCREngine Protocol + EngineInfo dataclass  (SEAM)
 │   ├── openai_compat.py # OpenAICompatEngine (Ollama / LM Studio / Gemini)
 │   ├── anthropic.py    # Claude image OCR via Anthropic Messages
+│   ├── chatgpt.py      # ChatGPT plan OCR via public Responses API
 │   ├── registry.py      # build the active engine from settings; list providers
 │   └── prompts.py       # handwriting-OCR prompt(s)
 ├── models_admin.py      # list/pull/load models via the Ollama & LM Studio HTTP APIs
@@ -181,6 +197,7 @@ backend/marginalia/
 │   └── templates/note.md.j2
 └── api/
     ├── main.py          # FastAPI app; mount routers; serve frontend/dist in prod
+    ├── chatgpt.py       # loopback-only ChatGPT account routes
     ├── deps.py          # DI: get_settings, get_engine, get_job_store
     ├── jobs.py          # POST /jobs, GET /jobs/{id}/stream (SSE), PUT pages, POST export
     ├── providers.py     # GET/POST providers; model-admin endpoints
@@ -201,11 +218,13 @@ backend/marginalia/
 1. **Claude API access** requires an Anthropic API key and a model available to its workspace. The
    model probe checks access without transcribing a page. Uploading a page can consume API credits
    through the user's Anthropic account.
-2. **Handwriting OCR quality** — hard handwriting or small local models transcribe poorly. *Mitigation:*
+2. **ChatGPT plan access** depends on account eligibility and plan limits. The preview uses the
+   account's shared plan usage through the public Responses API. The provider menu links to usage settings.
+3. **Handwriting OCR quality** — hard handwriting or small local models transcribe poorly. *Mitigation:*
    the review UI is the safety net (edit before export) + a per-page "re-OCR in the cloud" button + a tuned
    prompt + high-DPI rendering.
-3. **8 GB VRAM / local model availability** — the Qwen3-VL tag may not exist on Ollama or may not fit.
+4. **8 GB VRAM / local model availability** — the Qwen3-VL tag may not exist on Ollama or may not fit.
    *Mitigation:* verify the real tag at scaffold time; default to the 2B/4B that fits; LM Studio as an
    alternate runtime; cloud as a fallback; list whatever the runtime reports (`/api/tags`), don't hardcode.
-4. **SSE drop on long pages** — the connection drops mid-OCR. *Mitigation:* persist each page on completion
+5. **SSE drop on long pages** — the connection drops mid-OCR. *Mitigation:* persist each page on completion
    (resume from disk) + a periodic heartbeat.
