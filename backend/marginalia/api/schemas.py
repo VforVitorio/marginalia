@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from marginalia.jobs.store import JobStatus
 from marginalia.structure.mapper import Strategy
@@ -39,7 +39,7 @@ class ProviderStatus(BaseModel):
     """Live status of one provider as seen by the UI.
 
     ``state`` vocabulary: ``ready`` | ``no_model`` | ``unreachable`` | ``needs_key`` | ``invalid_key`` |
-    ``unknown``. ``invalid_key`` (BE-07): a cloud key is present but the provider rejected it.
+    ``key_store_unavailable`` | ``key_migration_pending`` | ``unknown``.
     ``hint`` is a human-readable next step shown when the provider is not ready.
     """
 
@@ -75,7 +75,7 @@ class PullBody(BaseModel):
 class KeyBody(BaseModel):
     """Request body for ``POST /providers/{id}/key``."""
 
-    api_key: str
+    api_key: SecretStr
 
 
 class ScannedPdfOut(BaseModel):

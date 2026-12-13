@@ -22,12 +22,10 @@ def runtime_status(provider: ProviderConfig) -> tuple[bool, list[str]]:
     """Return ``(reachable, models)`` for a provider.
 
     For local runtimes (Ollama / LM Studio) this pings ``/models`` with a short timeout so the UI can
-    tell "runtime down" from "running but no model loaded". For Claude there is no HTTP runtime.
+    tell "runtime down" from "running but no model loaded". This probes OpenAI-compatible endpoints.
     LM Studio gets a fast TCP pre-check first so a closed runtime fails in ~0.5s, not the HTTP timeout.
     """
     if not provider.base_url:
-        if provider.id == "claude":  # Claude (Agent SDK) has no HTTP runtime to probe
-            return True, ([provider.default_model] if provider.default_model else [])
         # BE-21: any other provider with no base_url is misconfigured, not ready — this used to
         # early-return reachable+ready for every no-base_url entry, which let a broken local
         # provider (e.g. a typo'd/blanked base_url in providers.toml) show a green status.

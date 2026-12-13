@@ -7,13 +7,12 @@
  * Responsibilities:
  * - Render a centred card over a dimmed backdrop.
  * - Advance through 3 steps with Back / Next / Done buttons + a Skip link.
- * - Animate in via GSAP on mount; animate out before calling `onClose`.
+ * - Animate in on mount and animate out before calling `onClose`.
  * - Trap focus inside the modal and close on Esc.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import gsap from "gsap";
-import { prefersReducedMotion } from "../lib/motion";
+import { animateStepSwap, EASE_IN, EASE_OUT, prefersReducedMotion } from "../lib/motion";
 
 // ── Step data ────────────────────────────────────────────────────────────────
 
@@ -71,7 +70,7 @@ const STEPS: StepContent[] = [
           />
           <OptionCard
             label="Cloud"
-            description="Claude (Anthropic subscription) or Gemini (free-tier key) — highest accuracy on messy handwriting. Requires an internet connection and your credentials."
+            description="Claude or Gemini can help with difficult handwriting. Both use an API key and send the page image to the selected provider."
             badge="Best quality"
           />
         </div>
@@ -303,6 +302,9 @@ export function OnboardingModal({ onClose }: OnboardingModalProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const firstFocusRef = useRef<HTMLButtonElement>(null);
+  const cancelBodyAnimation = useRef<(() => void) | null>(null);
+  const exitAnimations = useRef<Animation[]>([]);
+  const isClosing = useRef(false);
   const totalSteps = STEPS.length;
   const isLast = stepIndex === totalSteps - 1;
 
@@ -313,39 +315,64 @@ export function OnboardingModal({ onClose }: OnboardingModalProps) {
     const card = cardRef.current;
     if (!backdrop || !card) return;
 
-    if (prefersReducedMotion()) {
-      // No entrance animation — just place focus (WCAG 2.3.3).
-      firstFocusRef.current?.focus();
-      return;
-    }
+    firstFocusRef.current?.focus();
+    if (prefersReducedMotion()) return;
 
-    gsap.fromTo(backdrop, { opacity: 0 }, { opacity: 1, duration: 0.22, ease: "power2.out" });
-    gsap.fromTo(
-      card,
-      { opacity: 0, y: 18, scale: 0.97 },
-      { opacity: 1, y: 0, scale: 1, duration: 0.28, ease: "power2.out" },
+    const backdropEntrance = backdrop.animate([{ opacity: 0 }, { opacity: 1 }], {
+      duration: 220,
+      easing: EASE_OUT,
+    });
+    const cardEntrance = card.animate(
+      [
+        { opacity: 0, transform: "translateY(18px) scale(0.97)" },
+        { opacity: 1, transform: "translateY(0px) scale(1)" },
+      ],
+      { duration: 280, easing: EASE_OUT },
     );
 
-    // Place focus on the first focusable element.
-    firstFocusRef.current?.focus();
+    return () => {
+      backdropEntrance.cancel();
+      cardEntrance.cancel();
+    };
+  }, []);
+
+  useEffect(() => () => {
+    cancelBodyAnimation.current?.();
+    for (const animation of exitAnimations.current) {
+      animation.onfinish = null;
+      animation.cancel();
+    }
   }, []);
 
   // ── Exit animation, then close ───────────────────────────────────────────
 
   const closeWithAnimation = useCallback(() => {
+    if (isClosing.current) return;
+    isClosing.current = true;
+    cancelBodyAnimation.current?.();
+
     const backdrop = backdropRef.current;
     const card = cardRef.current;
     if (!backdrop || !card || prefersReducedMotion()) {
       onClose();
       return;
     }
-    gsap.to(card, { opacity: 0, y: 12, scale: 0.97, duration: 0.18, ease: "power2.in" });
-    gsap.to(backdrop, {
-      opacity: 0,
-      duration: 0.2,
-      ease: "power2.in",
-      onComplete: onClose,
-    });
+
+    // A user can close the dialog before it has finished opening.
+    const { opacity, transform } = getComputedStyle(card);
+    const cardExit = card.animate(
+      [
+        { opacity, transform },
+        { opacity: 0, transform: "translateY(12px) scale(0.97)" },
+      ],
+      { duration: 180, easing: EASE_IN, fill: "forwards" },
+    );
+    const backdropExit = backdrop.animate(
+      [{ opacity: getComputedStyle(backdrop).opacity }, { opacity: 0 }],
+      { duration: 200, easing: EASE_IN, fill: "forwards" },
+    );
+    backdropExit.onfinish = onClose;
+    exitAnimations.current = [cardExit, backdropExit];
   }, [onClose]);
 
   // ── Esc closes ──────────────────────────────────────────────────────────
@@ -383,27 +410,18 @@ export function OnboardingModal({ onClose }: OnboardingModalProps) {
   // ── Step content transition ──────────────────────────────────────────────
 
   function goToStep(next: number, direction: "forward" | "back") {
+    if (isClosing.current) return;
+    cancelBodyAnimation.current?.();
+    cancelBodyAnimation.current = null;
+
     const bodyEl = bodyRef.current;
     if (!bodyEl || prefersReducedMotion()) {
       setStepIndex(next);
       return;
     }
+
     const exitY = direction === "forward" ? -12 : 12;
-    const enterY = direction === "forward" ? 12 : -12;
-    gsap.to(bodyEl, {
-      opacity: 0,
-      y: exitY,
-      duration: 0.15,
-      ease: "power2.in",
-      onComplete: () => {
-        setStepIndex(next);
-        gsap.fromTo(
-          bodyEl,
-          { opacity: 0, y: enterY },
-          { opacity: 1, y: 0, duration: 0.2, ease: "power2.out" },
-        );
-      },
-    });
+    cancelBodyAnimation.current = animateStepSwap(bodyEl, exitY, 150, 200, () => setStepIndex(next));
   }
 
   function handleNext() {

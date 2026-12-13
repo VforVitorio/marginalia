@@ -3,22 +3,22 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>marginalia — Kindle Scribe handwriting → Obsidian Markdown</title>
-  <meta name="description" content="Turn handwritten Kindle Scribe notebooks into Obsidian Markdown. Local or cloud OCR, side-by-side review, folder-mirroring export. Open source, runs on your machine." />
+  <title>Marginalia | Handwritten PDF to Markdown</title>
+  <meta name="description" content="Transcribe handwritten PDF pages with local or cloud OCR, review them beside the originals, and export Markdown to any folder. Open source." />
   <link rel="canonical" href="https://vforvitorio.github.io/marginalia/" />
   <meta name="theme-color" content="#100f0d" />
 
   <!-- Open Graph / Twitter (LinkedIn link preview) -->
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://vforvitorio.github.io/marginalia/" />
-  <meta property="og:title" content="marginalia — Kindle Scribe handwriting → Obsidian Markdown" />
-  <meta property="og:description" content="OCR your handwritten Kindle Scribe notebooks (local or cloud), review side-by-side, and export into your Obsidian vault keeping your folder structure. Open source." />
+  <meta property="og:title" content="Marginalia | Handwritten PDF to Markdown" />
+  <meta property="og:description" content="Transcribe handwritten PDF pages with local or cloud OCR, review them beside the originals, and export Markdown to any folder. Open source." />
   <meta property="og:image" content="https://vforvitorio.github.io/marginalia/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="marginalia — Kindle Scribe handwriting → Obsidian Markdown" />
-  <meta name="twitter:description" content="OCR your handwritten Kindle Scribe notebooks, review, and export to Obsidian. Local or cloud. Open source." />
+  <meta name="twitter:title" content="Marginalia | Handwritten PDF to Markdown" />
+  <meta name="twitter:description" content="Transcribe handwritten PDF pages with local or cloud OCR, review them beside the originals, and export Markdown to any folder. Open source." />
   <meta name="twitter:image" content="https://vforvitorio.github.io/marginalia/og-image.png" />
 
   <link rel="icon" href="logo.svg" type="image/svg+xml" />
@@ -31,7 +31,7 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "marginalia",
-    "description": "Turn handwritten Kindle Scribe notebooks into Obsidian Markdown via local or cloud OCR, with a side-by-side human review step and folder-mirroring export.",
+    "description": "Transcribe handwritten PDF pages with local or cloud OCR, review them beside the originals, and export Markdown to any folder. Open source.",
     "applicationCategory": "Productivity",
     "operatingSystem": "Windows, macOS, Linux",
     "url": "https://github.com/VforVitorio/marginalia",
@@ -46,14 +46,14 @@
     "@context": "https://schema.org",
     "@type": "FAQPage",
     "mainEntity": [
-      { "@type": "Question", "name": "Is marginalia free?",
-        "acceptedAnswer": { "@type": "Answer", "text": "Yes. It is open source under the MIT license and free to use." } },
-      { "@type": "Question", "name": "Does my data stay private?",
-        "acceptedAnswer": { "@type": "Answer", "text": "With local OCR (Qwen3-VL via Ollama or LM Studio) nothing leaves your machine. Cloud OCR (Claude or Gemini) is optional, for the hardest pages." } },
+      { "@type": "Question", "name": "Is Marginalia free?",
+        "acceptedAnswer": { "@type": "Answer", "text": "Yes. Marginalia uses the MIT license. Cloud providers may charge for their services." } },
+      { "@type": "Question", "name": "Where are my pages processed?",
+        "acceptedAnswer": { "@type": "Answer", "text": "With a local OCR model, page images stay on your machine. Cloud OCR sends them to the provider you choose." } },
       { "@type": "Question", "name": "What if the OCR makes mistakes?",
-        "acceptedAnswer": { "@type": "Answer", "text": "Every page gets a side-by-side review: the original image next to the transcription, so you fix any slips before anything is written to your vault." } },
-      { "@type": "Question", "name": "Which devices does it support?",
-        "acceptedAnswer": { "@type": "Answer", "text": "The Kindle Scribe only, for now." } }
+        "acceptedAnswer": { "@type": "Answer", "text": "Review each transcription beside the original page and edit it before export." } },
+      { "@type": "Question", "name": "Which devices have been tested?",
+        "acceptedAnswer": { "@type": "Answer", "text": "Kindle Scribe PDF exports are tested. Handwritten PDFs from other sources may also work. Compatibility with individual devices still needs testing." } }
     ]
   }
   </script>
@@ -244,9 +244,9 @@
   <main>
     <!-- Hero -->
     <div class="wrap hero">
-      <span class="eyebrow">Kindle Scribe → Obsidian</span>
-      <h1 data-i18n="hero.title">Turn handwritten Kindle Scribe notebooks into <span class="accent">Obsidian Markdown</span>.</h1>
-      <p class="sub" data-i18n="hero.sub">OCR your handwriting — locally or in the cloud — review it side-by-side with the original, and export into your vault keeping your folder structure. Open source, runs on your machine.</p>
+      <span class="eyebrow" data-i18n="hero.eyebrow">Handwriting OCR</span>
+      <h1 data-i18n="hero.title">Turn handwritten PDFs into <span class="accent">Markdown</span>.</h1>
+      <p class="sub" data-i18n="hero.sub">Transcribe your notes, check them against the original pages, and export Markdown to a folder of your choice. Marginalia is open source and runs on your machine.</p>
       <div class="cta-row">
         <a class="btn btn-primary" href="https://github.com/VforVitorio/marginalia" target="_blank" rel="noopener" data-i18n="cta.github">View on GitHub</a>
         <a class="btn btn-ghost" href="#how" data-i18n="cta.how">How it works</a>
@@ -267,22 +267,22 @@
           <div class="card">
             <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>
             <h3 data-i18n="f1.t">Local or cloud OCR</h3>
-            <p data-i18n="f1.d">Qwen3-VL via Ollama or LM Studio, fully private — or Claude/Gemini in the cloud for the hard pages.</p>
+            <p data-i18n="f1.d">Run a vision model through Ollama or LM Studio, or choose Claude, Gemini, or the ChatGPT plan preview where available.</p>
           </div>
           <div class="card">
             <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></span>
             <h3 data-i18n="f2.t">Side-by-side review</h3>
-            <p data-i18n="f2.d">Your original page next to the transcription. Fix the OCR before anything touches your vault.</p>
+            <p data-i18n="f2.d">Compare each page with its transcription and correct mistakes before exporting.</p>
           </div>
           <div class="card">
             <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg></span>
-            <h3 data-i18n="f3.t">Folder-mirroring export</h3>
-            <p data-i18n="f3.d">Your Scribe folders become folders and wikilinks in Obsidian.</p>
+            <h3 data-i18n="f3.t">Markdown export</h3>
+            <p data-i18n="f3.d">Save to any folder, including an Obsidian vault. Keep the structure of imported folders and add Obsidian wikilinks if needed.</p>
           </div>
           <div class="card">
             <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17 5H7l6 7-6 7h10"/></svg></span>
-            <h3 data-i18n="f4.t">Real Markdown + math</h3>
-            <p data-i18n="f4.d">Headings, tables, callouts, and handwritten math rendered as KaTeX.</p>
+            <h3 data-i18n="f4.t">Math and formatting</h3>
+            <p data-i18n="f4.d">Review headings, tables, and handwritten formulas rendered with KaTeX.</p>
           </div>
         </div>
       </div>
@@ -291,8 +291,8 @@
     <!-- Why -->
     <section class="why">
       <div class="wrap inner">
-        <h2 class="section-title" data-i18n="why.title">Why not the Scribe's built-in convert?</h2>
-        <p data-i18n="why.body">Amazon's "Convert to text" emails you a flat .txt. marginalia drops it straight into Obsidian — folder structure, wikilinks, real Markdown and math — and lets you fix the OCR first. Fully local if you want.</p>
+        <h2 class="section-title" data-i18n="why.title">Which PDFs work?</h2>
+        <p data-i18n="why.body">The demo uses a Kindle Scribe export. Other devices, note apps, and scanners can be sources if they produce a PDF with the handwriting visible on the page. Those exports have yet to be verified.</p>
       </div>
     </section>
 
@@ -304,7 +304,7 @@
           <div class="step">
             <div class="n">1</div>
             <h3 data-i18n="s1.t">Import</h3>
-            <p data-i18n="s1.d">Drop a Scribe PDF, or point marginalia at your sync folder.</p>
+            <p data-i18n="s1.d">Drop in a handwritten PDF or scan a folder of PDFs.</p>
           </div>
           <div class="step">
             <div class="n">2</div>
@@ -314,7 +314,7 @@
           <div class="step">
             <div class="n">3</div>
             <h3 data-i18n="s3.t">Export</h3>
-            <p data-i18n="s3.d">Write Markdown into your Obsidian vault, structure intact.</p>
+            <p data-i18n="s3.d">Choose a folder for the Markdown files. Obsidian vaults work too.</p>
           </div>
         </div>
         <div class="cta-row" style="margin-top:2.5rem">
@@ -327,7 +327,7 @@
     <section class="install why" id="install">
       <div class="wrap inner">
         <h2 class="section-title" data-i18n="install.title">Get started</h2>
-        <p class="lead" data-i18n="install.lead">One command installs everything and launches the app on your machine.</p>
+        <p class="lead" data-i18n="install.lead">One command installs and launches Marginalia on your machine.</p>
         <div class="os-picker" role="group" aria-label="Copy the install command for your operating system">
           <button class="os-btn" type="button" aria-label="Copy the macOS install command" data-copy="curl -fsSL https://raw.githubusercontent.com/VforVitorio/marginalia/main/scripts/install.sh | bash">
             <svg class="os-ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M10.9 8.55c0-1.6 1.3-2.4 1.36-2.44-.74-1.08-1.9-1.23-2.3-1.24-.98-.1-1.9.57-2.4.57-.5 0-1.26-.56-2.07-.55-1.07.02-2.05.62-2.6 1.58-1.1 1.92-.28 4.76.8 6.32.53.76 1.16 1.62 1.98 1.59.8-.03 1.1-.51 2.06-.51.96 0 1.23.51 2.07.5.86-.02 1.4-.78 1.92-1.55.6-.88.85-1.73.86-1.77-.02-.01-1.65-.64-1.65-2.51zM9.36 4.13c.44-.53.73-1.27.65-2.01-.63.03-1.4.42-1.85.95-.4.47-.76 1.22-.66 1.95.7.05 1.42-.36 1.86-.89z"/></svg>
@@ -375,7 +375,7 @@
             <pre class="term-body">irm https://raw.githubusercontent.com/VforVitorio/marginalia/main/scripts/install.ps1 | iex</pre>
           </div>
         </div>
-        <p class="req" data-i18n="install.req">The installer sets up uv + Python and downloads the prebuilt app — no Node needed. Local OCR also needs Ollama or LM Studio; cloud OCR works with a Claude or Gemini account.</p>
+        <p class="req" data-i18n="install.req">The installer needs Git and sets up uv and Python. Local OCR uses Ollama or LM Studio. Claude and Gemini need API keys. The ChatGPT plan preview requires an eligible account and release.</p>
         <div class="cta-row" style="margin-top:1.5rem">
           <a class="btn btn-primary" href="https://github.com/VforVitorio/marginalia#getting-started" target="_blank" rel="noopener" data-i18n="cta.get2">Full instructions on GitHub</a>
         </div>
@@ -388,20 +388,20 @@
         <h2 class="section-title" data-i18n="faq.title">FAQ</h2>
         <div class="list">
           <details>
-            <summary data-i18n="q1.q">Is it free?</summary>
-            <p data-i18n="q1.a">Yes — open source under the MIT license, and free to use.</p>
+            <summary data-i18n="q1.q">Is Marginalia free?</summary>
+            <p data-i18n="q1.a">Yes. Marginalia uses the MIT license. Cloud providers may charge for their services.</p>
           </details>
           <details>
-            <summary data-i18n="q2.q">Does my data stay private?</summary>
-            <p data-i18n="q2.a">With local OCR, nothing leaves your machine. Cloud OCR (Claude or Gemini) is optional, for the pages a local model struggles with.</p>
+            <summary data-i18n="q2.q">Where are my pages processed?</summary>
+            <p data-i18n="q2.a">With a local OCR model, page images stay on your machine. Cloud OCR sends them to the provider you choose.</p>
           </details>
           <details>
             <summary data-i18n="q3.q">What if the OCR makes mistakes?</summary>
-            <p data-i18n="q3.a">That's what the review step is for: you see the original page next to the text and fix any slips before anything is written to your vault.</p>
+            <p data-i18n="q3.a">Review each transcription beside the original page and edit it before export.</p>
           </details>
           <details>
-            <summary data-i18n="q4.q">Which devices does it support?</summary>
-            <p data-i18n="q4.a">The Kindle Scribe only, for now. Other devices already have good tools (e.g. Scrybble for reMarkable).</p>
+            <summary data-i18n="q4.q">Which devices have been tested?</summary>
+            <p data-i18n="q4.a">Kindle Scribe PDF exports are tested. Handwritten PDFs from other sources may also work. Compatibility with individual devices still needs testing.</p>
           </details>
         </div>
       </div>
@@ -411,7 +411,7 @@
     <section class="devs">
       <div class="wrap">
         <h2 class="section-title" data-i18n="devs.title">For developers</h2>
-        <p data-i18n="devs.body">Open source (MIT). Python + FastAPI backend, React frontend, with clean module boundaries and a one-command run. Contributions welcome — Scribe-only in scope.</p>
+        <p data-i18n="devs.body">The backend uses Python and FastAPI, and the interface uses React. Contributions and shareable sample PDFs are welcome.</p>
         <div class="links">
           <a href="https://github.com/VforVitorio/marginalia" target="_blank" rel="noopener">GitHub →</a>
           <a href="https://github.com/VforVitorio/marginalia/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener" data-i18n="devs.arch">Architecture →</a>
@@ -446,60 +446,62 @@
   <script>
     const I18N = {
       en: {
-        "hero.title": 'Turn handwritten Kindle Scribe notebooks into <span class="accent">Obsidian Markdown</span>.',
-        "hero.sub": "OCR your handwriting — locally or in the cloud — review it side-by-side with the original, and export into your vault keeping your folder structure. Open source, runs on your machine.",
+        "hero.eyebrow": "Handwriting OCR",
+        "hero.title": "Turn handwritten PDFs into <span class=\"accent\">Markdown</span>.",
+        "hero.sub": "Transcribe your notes, check them against the original pages, and export Markdown to a folder of your choice. Marginalia is open source and runs on your machine.",
         "cta.github": "View on GitHub", "cta.how": "How it works", "cta.get": "Get it on GitHub",
         "features.title": "What it does",
-        "f1.t": "Local or cloud OCR", "f1.d": "Qwen3-VL via Ollama or LM Studio, fully private — or Claude/Gemini in the cloud for the hard pages.",
-        "f2.t": "Side-by-side review", "f2.d": "Your original page next to the transcription. Fix the OCR before anything touches your vault.",
-        "f3.t": "Folder-mirroring export", "f3.d": "Your Scribe folders become folders and wikilinks in Obsidian.",
-        "f4.t": "Real Markdown + math", "f4.d": "Headings, tables, callouts, and handwritten math rendered as KaTeX.",
-        "why.title": "Why not the Scribe's built-in convert?",
-        "why.body": "Amazon's “Convert to text” emails you a flat .txt. marginalia drops it straight into Obsidian — folder structure, wikilinks, real Markdown and math — and lets you fix the OCR first. Fully local if you want.",
+        "f1.t": "Local or cloud OCR", "f1.d": "Run a vision model through Ollama or LM Studio, or choose Claude, Gemini, or the ChatGPT plan preview where available.",
+        "f2.t": "Side-by-side review", "f2.d": "Compare each page with its transcription and correct mistakes before exporting.",
+        "f3.t": "Markdown export", "f3.d": "Save to any folder, including an Obsidian vault. Keep the structure of imported folders and add Obsidian wikilinks if needed.",
+        "f4.t": "Math and formatting", "f4.d": "Review headings, tables, and handwritten formulas rendered with KaTeX.",
+        "why.title": "Which PDFs work?",
+        "why.body": "The demo uses a Kindle Scribe export. Other devices, note apps, and scanners can be sources if they produce a PDF with the handwriting visible on the page. Those exports have yet to be verified.",
         "how.title": "How it works",
-        "s1.t": "Import", "s1.d": "Drop a Scribe PDF, or point marginalia at your sync folder.",
+        "s1.t": "Import", "s1.d": "Drop in a handwritten PDF or scan a folder of PDFs.",
         "s2.t": "Review", "s2.d": "Read each page next to the original and fix any OCR slips.",
-        "s3.t": "Export", "s3.d": "Write Markdown into your Obsidian vault, structure intact.",
+        "s3.t": "Export", "s3.d": "Choose a folder for the Markdown files. Obsidian vaults work too.",
         "footer.line": "Open source (MIT) · built by VforVitorio · Kindle and Obsidian are trademarks of their owners; marginalia is not affiliated.",
-        "install.title": "Get started", "install.lead": "One command installs everything and launches the app on your machine.",
+        "install.title": "Get started", "install.lead": "One command installs and launches Marginalia on your machine.",
         "os.hint": "Pick your OS — it copies the one-line install command to your clipboard, ready to paste.", "os.copied": "Copied",
-        "install.req": "The installer sets up uv + Python and downloads the prebuilt app — no Node needed. Local OCR also needs Ollama or LM Studio; cloud OCR works with a Claude or Gemini account.",
+        "install.req": "The installer needs Git and sets up uv and Python. Local OCR uses Ollama or LM Studio. Claude and Gemini need API keys. The ChatGPT plan preview requires an eligible account and release.",
         "cta.get2": "Full instructions on GitHub",
         "faq.title": "FAQ",
-        "q1.q": "Is it free?", "q1.a": "Yes — open source under the MIT license, and free to use.",
-        "q2.q": "Does my data stay private?", "q2.a": "With local OCR, nothing leaves your machine. Cloud OCR (Claude or Gemini) is optional, for the pages a local model struggles with.",
-        "q3.q": "What if the OCR makes mistakes?", "q3.a": "That's what the review step is for: you see the original page next to the text and fix any slips before anything is written to your vault.",
-        "q4.q": "Which devices does it support?", "q4.a": "The Kindle Scribe only, for now. Other devices already have good tools (e.g. Scrybble for reMarkable).",
-        "devs.title": "For developers", "devs.body": "Open source (MIT). Python + FastAPI backend, React frontend, with clean module boundaries and a one-command run. Contributions welcome — Scribe-only in scope.", "devs.arch": "Architecture →",
+        "q1.q": "Is Marginalia free?", "q1.a": "Yes. Marginalia uses the MIT license. Cloud providers may charge for their services.",
+        "q2.q": "Where are my pages processed?", "q2.a": "With a local OCR model, page images stay on your machine. Cloud OCR sends them to the provider you choose.",
+        "q3.q": "What if the OCR makes mistakes?", "q3.a": "Review each transcription beside the original page and edit it before export.",
+        "q4.q": "Which devices have been tested?", "q4.a": "Kindle Scribe PDF exports are tested. Handwritten PDFs from other sources may also work. Compatibility with individual devices still needs testing.",
+        "devs.title": "For developers", "devs.body": "The backend uses Python and FastAPI, and the interface uses React. Contributions and shareable sample PDFs are welcome.", "devs.arch": "Architecture →",
         "author.title": "Meet the author", "author.role": "Builder of marginalia",
         "author.bio": "Junior AI Engineer at NTT DATA Spain (A Coruña), working across AI areas from computer vision to LLM behavior and agentic AI with MCP tooling. Bachelor's in Intelligent Systems Engineering, graduated with a 9.0/10 average and 4 Distinctions (Matrícula de Honor), with a thesis awarded Distinction (Matrícula de Honor) and recommended for a research paper. Now pursuing a Master's Degree in Artificial Intelligence Research (AEPIA/UIMP) alongside his full-time job. He made marginalia for himself, to get his own handwritten Kindle Scribe notes into Obsidian."
       },
       es: {
-        "hero.title": 'Convierte tus cuadernos manuscritos del Kindle Scribe en <span class="accent">Markdown para Obsidian</span>.',
-        "hero.sub": "Haz OCR de tu letra —en local o en la nube—, revísala junto a la imagen original y expórtala a tu vault respetando tu estructura de carpetas. Open source, corre en tu máquina.",
+        "hero.eyebrow": "OCR de manuscritos",
+        "hero.title": "Convierte PDF manuscritos en <span class=\"accent\">Markdown</span>.",
+        "hero.sub": "Transcribe tus notas, compáralas con las páginas originales y exporta los archivos Markdown a la carpeta que elijas. Marginalia es de código abierto y se ejecuta en tu equipo.",
         "cta.github": "Ver en GitHub", "cta.how": "Cómo funciona", "cta.get": "Consíguelo en GitHub",
         "features.title": "Qué hace",
-        "f1.t": "OCR local o en la nube", "f1.d": "Qwen3-VL con Ollama o LM Studio, 100% privado — o Claude/Gemini en la nube para las páginas difíciles.",
-        "f2.t": "Revisión lado a lado", "f2.d": "Tu página original junto a la transcripción. Corrige el OCR antes de que nada toque tu vault.",
-        "f3.t": "Exporta espejando carpetas", "f3.d": "Tus carpetas del Scribe se convierten en carpetas y wikilinks en Obsidian.",
-        "f4.t": "Markdown de verdad + mates", "f4.d": "Encabezados, tablas, callouts y mates manuscritas renderizadas como KaTeX.",
-        "why.title": "¿Por qué no el convertir nativo del Scribe?",
-        "why.body": "El “convertir a texto” de Amazon te manda un .txt plano. marginalia lo mete directo en Obsidian —estructura de carpetas, wikilinks, Markdown y mates de verdad— y te deja corregir el OCR antes. 100% local si quieres.",
+        "f1.t": "OCR local o en la nube", "f1.d": "Usa un modelo de visión con Ollama o LM Studio, o elige Claude, Gemini o la vista previa con un plan de ChatGPT donde esté disponible.",
+        "f2.t": "Revisión lado a lado", "f2.d": "Compara cada página con su transcripción y corrige los errores antes de exportar.",
+        "f3.t": "Exportación a Markdown", "f3.d": "Guarda en cualquier carpeta, incluida una bóveda de Obsidian. Puedes conservar la estructura de las carpetas importadas y añadir enlaces internos para Obsidian.",
+        "f4.t": "Fórmulas y formato", "f4.d": "Revisa encabezados, tablas y fórmulas manuscritas que la app muestra con KaTeX.",
+        "why.title": "Qué PDF puedes importar",
+        "why.body": "La demo usa un PDF exportado desde un Kindle Scribe. También puedes probar los PDF de otros dispositivos, apps de notas o escáneres si la escritura se ve en la página. Esos formatos de exportación están pendientes de comprobar.",
         "how.title": "Cómo funciona",
-        "s1.t": "Importa", "s1.d": "Suelta un PDF del Scribe, o apunta marginalia a tu carpeta de sincronización.",
+        "s1.t": "Importa", "s1.d": "Arrastra un PDF manuscrito o busca documentos en una carpeta.",
         "s2.t": "Revisa", "s2.d": "Lee cada página junto al original y corrige los fallos del OCR.",
-        "s3.t": "Exporta", "s3.d": "Escribe Markdown en tu vault de Obsidian, con la estructura intacta.",
+        "s3.t": "Exporta", "s3.d": "Elige una carpeta para los archivos Markdown. También puedes usar una bóveda de Obsidian.",
         "footer.line": "Open source (MIT) · hecho por VforVitorio · Kindle y Obsidian son marcas de sus dueños; marginalia no está afiliada.",
-        "install.title": "Empieza", "install.lead": "Un comando instala todo y arranca la app en tu máquina.",
+        "install.title": "Empieza", "install.lead": "Un comando instala y abre Marginalia en tu equipo.",
         "os.hint": "Elige tu sistema — copia al portapapeles el comando de instalación en una línea, listo para pegar.", "os.copied": "Copiado",
-        "install.req": "El instalador configura uv + Python y descarga la app ya compilada — sin Node. El OCR local además requiere Ollama o LM Studio; el OCR en la nube funciona con una cuenta de Claude o Gemini.",
+        "install.req": "El instalador necesita Git y configura uv y Python. El OCR local usa Ollama o LM Studio. Claude y Gemini requieren claves de API. La vista previa de ChatGPT requiere una cuenta y una versión compatibles.",
         "cta.get2": "Instrucciones completas en GitHub",
         "faq.title": "Preguntas frecuentes",
-        "q1.q": "¿Es gratis?", "q1.a": "Sí — open source con licencia MIT, y gratis.",
-        "q2.q": "¿Mis datos se quedan privados?", "q2.a": "Con OCR local, nada sale de tu máquina. El OCR en la nube (Claude o Gemini) es opcional, para las páginas que el modelo local no clava.",
-        "q3.q": "¿Y si el OCR se equivoca?", "q3.a": "Para eso está la revisión: ves la página original junto al texto y corriges los fallos antes de que nada toque tu vault.",
-        "q4.q": "¿Qué dispositivos soporta?", "q4.a": "Solo el Kindle Scribe, por ahora. Otros dispositivos ya tienen buenas herramientas (p. ej. Scrybble para reMarkable).",
-        "devs.title": "Para desarrolladores", "devs.body": "Open source (MIT). Backend Python + FastAPI, frontend React, con fronteras de módulo limpias y arranque de un comando. Contribuciones bienvenidas — alcance solo-Scribe.", "devs.arch": "Arquitectura →",
+        "q1.q": "¿Marginalia es gratis?", "q1.a": "Sí. Marginalia tiene licencia MIT. Los proveedores de OCR en la nube pueden cobrar por el servicio.",
+        "q2.q": "¿Dónde se procesan mis páginas?", "q2.a": "Con un modelo de OCR local, las imágenes de las páginas se quedan en tu equipo. Con OCR en la nube se envían al proveedor que elijas.",
+        "q3.q": "¿Y si el OCR se equivoca?", "q3.a": "Revisa la transcripción junto a la página original y corrígela antes de exportar.",
+        "q4.q": "¿Con qué dispositivos se ha probado?", "q4.a": "Se ha probado con PDF del Kindle Scribe. Los manuscritos en PDF de otros orígenes también pueden funcionar. Queda por comprobar la compatibilidad con cada dispositivo.",
+        "devs.title": "Para desarrolladores", "devs.body": "El servidor usa Python y FastAPI, y la interfaz usa React. Se agradecen las contribuciones y los PDF de muestra que se puedan compartir.", "devs.arch": "Arquitectura →",
         "author.title": "Sobre el autor", "author.role": "Creador de marginalia",
         "author.bio": "Junior AI Engineer en NTT DATA España (A Coruña), trabajando en distintas áreas de IA, desde la visión por computador hasta el comportamiento de los LLMs y soluciones de IA agéntica con herramientas MCP. Grado en Ingeniería de Sistemas Inteligentes, 9,0/10 con 4 Matrículas de Honor y TFG con Matrícula de Honor propuesto para artículo de investigación. Ahora cursa el Máster en Investigación en IA (AEPIA/UIMP) compaginándolo con su trabajo a tiempo completo. Hizo marginalia para sí mismo, para meter sus notas manuscritas del Kindle Scribe en Obsidian."
       }

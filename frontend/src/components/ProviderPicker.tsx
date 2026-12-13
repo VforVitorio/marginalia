@@ -5,8 +5,7 @@
  * a coloured dot + a next-step hint (start the runtime / load a model / add a
  * key / sign in). It also lets the user act on that hint without a terminal:
  *   - LM Studio: "Load a model" → starts the server headless + loads (issue #44).
- *   - Gemini: an inline API-key field (issue #38).
- *   - Claude: honest "unknown" — uses the `claude login` session (issue #11).
+ *   - Claude and Gemini: an inline field for the provider API key.
  * All shared state is lifted to App; this component fetches only the transient
  * loadable-model list on demand.
  *
@@ -16,7 +15,7 @@
  * models (`config.CLOUD_MODELS`, issue #148) — no special-casing needed here.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   getLoadableModels,
   loadModel,
@@ -184,9 +183,9 @@ function ProviderRow({ provider, isActive, disabled, onSelect, onRefresh }: Prov
   const [expanded, setExpanded] = useState<ExpandedPanel | null>(null);
 
   const isOllama = provider.id === "ollama";
-  const canLoad = !isOllama && (provider.state === "unreachable" || provider.state === "no_model");
+  const canLoad = provider.id === "lmstudio" && (provider.state === "unreachable" || provider.state === "no_model");
   const canPull = isOllama && (provider.state === "no_model" || provider.state === "ready");
-  const canEnterKey = provider.state === "needs_key";
+  const canEnterKey = provider.state === "needs_key" || provider.state === "invalid_key";
 
   // Any provider is selectable — picking it makes it active; the dot + Load/Pull/Add-key
   // actions tell the user what's still needed before OCR will work.
@@ -213,8 +212,8 @@ function ProviderRow({ provider, isActive, disabled, onSelect, onRefresh }: Prov
             {provider.display_name}
             {isActive && <CheckIcon />}
           </div>
-          <div className="text-xs text-muted truncate">
-            {provider.current_model ?? provider.hint ?? stateLabel(provider.state)}
+          <div className={`text-xs text-muted ${provider.state === "key_migration_pending" ? "break-words" : "truncate"}`}>
+            {(provider.state === "ready" ? provider.current_model : provider.hint) || stateLabel(provider.state)}
           </div>
         </button>
 
@@ -234,7 +233,7 @@ function ProviderRow({ provider, isActive, disabled, onSelect, onRefresh }: Prov
         )}
         {canEnterKey && (
           <RowAction
-            label="Add key"
+            label={provider.state === "invalid_key" ? "Replace key" : "Add key"}
             disabled={disabled}
             onClick={() => setExpanded((e) => (e === "key" ? null : "key"))}
           />
@@ -355,16 +354,20 @@ function LoadPanel({ providerId, onLoaded }: { providerId: string; onLoaded: (mo
 // ── Key panel (cloud: paste an API key) ──────────────────────────────────────────
 
 function KeyPanel({ providerId, onSaved }: { providerId: string; onSaved: () => Promise<void> }) {
-  const [value, setValue] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function handleSave() {
-    if (!value.trim()) return;
+  async function handleSave(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const input = inputRef.current;
+    const key = input?.value.trim();
+    if (!input || !key || saving) return;
+    input.value = "";
     setSaving(true);
     setError(null);
     try {
-      await setProviderKey(providerId, value.trim());
+      await setProviderKey(providerId, key);
       await onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save the key.");
@@ -374,27 +377,29 @@ function KeyPanel({ providerId, onSaved }: { providerId: string; onSaved: () => 
   }
 
   return (
-    <div className="px-3 pb-2.5 pt-0.5 border-t border-default bg-surface flex flex-col gap-1.5">
+    <form
+      onSubmit={handleSave}
+      className="px-3 pb-2.5 pt-0.5 border-t border-default bg-surface flex flex-col gap-1.5"
+    >
       <div className="flex items-center gap-1.5">
         <input
+          ref={inputRef}
           type="password"
           autoComplete="off"
           spellCheck={false}
           placeholder="Paste API key"
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") handleSave();
-          }}
+          aria-label="API key"
+          required
+          disabled={saving}
           className="flex-1 min-w-0 rounded-lg border border-default bg-surface-2 px-2 py-1.5 text-xs text-primary outline-none focus:border-accent"
         />
-        <button className="btn-primary text-xs py-1.5 px-3" onClick={handleSave} disabled={saving || !value.trim()}>
+        <button type="submit" className="btn-primary text-xs py-1.5 px-3" disabled={saving}>
           {saving ? "Saving…" : "Save"}
         </button>
       </div>
       {error && <PanelError message={error} />}
-      <p className="text-2xs text-muted">Stored locally in your settings, never committed.</p>
-    </div>
+      <p className="text-2xs text-muted">Saved in your operating system's credential store.</p>
+    </form>
   );
 }
 
@@ -588,8 +593,8 @@ function RowAction({ label, onClick, disabled }: { label: string; onClick: () =>
 
 function dotClass(state: ProviderState): string {
   if (state === "ready") return "status-dot-ok";
-  if (state === "unreachable") return "status-dot-err";
-  return "status-dot-warn"; // no_model | needs_key | unknown
+  if (state === "unreachable" || state === "invalid_key") return "status-dot-err";
+  return "status-dot-warn";
 }
 
 function stateLabel(state: ProviderState): string {
@@ -598,6 +603,9 @@ function stateLabel(state: ProviderState): string {
     no_model: "No model loaded",
     unreachable: "Not reachable",
     needs_key: "Needs an API key",
+    invalid_key: "API key rejected",
+    key_store_unavailable: "Credential store unavailable",
+    key_migration_pending: "Saved key migration pending",
     unknown: "Status unknown",
   };
   return labels[state];

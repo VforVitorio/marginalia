@@ -26,7 +26,7 @@ Today the picker shows a model as loaded without checking → cryptic "all conne
    - **LM Studio (headless, via the `lms` CLI — reuse the `lmcode` patterns below)**: load/unload/start the server with the GUI closed.
 4. **Cloud config** *(issue #38)*:
    - **Gemini / OpenAI-compatible**: a small "API key" screen → `POST /api/providers/{id}/key` writes the key into `providers.toml`.
-   - **Claude**: real auth probe + status; if not signed in, instruct `claude login` (it's the Claude Code subscription login — there is no web redirect we control).
+   - **Claude**: check the API key and configured model with the Anthropic Models API.
 5. **Real Claude auth probe** *(issue #11)*: replace the hardcoded `_claude_authenticated() = True`.
 
 ### LM Studio headless loading — approach (reusing `lmcode`) — *issue #44*
