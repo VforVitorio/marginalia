@@ -28,6 +28,12 @@ The installers SHALL use the Git source and `frontend-dist.zip` from the same la
 - **THEN** the old frontend is unavailable while source and frontend could differ
 - **AND** the next installer invocation completes the staged release before launch
 
+#### Scenario: A checkout process survives its supervisor
+
+- **WHEN** the installer supervisor is terminated while a child process is still changing the installation
+- **THEN** a competing installer stops before changing the source or frontend
+- **AND** the lock releases once the child exits so a later invocation can resume the staged release
+
 #### Scenario: The app port accepts a connection before an update
 
 - **WHEN** a managed update starts and a server accepts a TCP connection on the local port used by the app

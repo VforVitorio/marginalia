@@ -114,7 +114,8 @@ function Install-Release($targetDir) {
   $gitDir = Invoke-CheckedNative git @("-C", $targetDir, "rev-parse", "--absolute-git-dir")
   $lock = Join-Path $gitDir "marginalia-install"
   try {
-    $lockFile = [IO.File]::Open($lock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    # Share no access, but keep the lock alive in Git if PowerShell is terminated.
+    $lockFile = [IO.File]::Open($lock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Inheritable)
   } catch {
     throw "Another installer holds the installation lock."
   }

@@ -2,9 +2,11 @@
 
 import argparse
 import os
+import signal
 import socket
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -28,6 +30,19 @@ curl() {
 uv() {
   if [[ "${1:-} ${2:-}" == 'run --no-project' ]]; then
     shift 4
+    if [[ "$FIXTURE_ABORT" == kill-supervisor ]]; then
+      shift
+      "$FIXTURE_PYTHON" -c '
+import os
+import sys
+from pathlib import Path
+
+Path(os.environ["FIXTURE_SUPERVISOR"]).write_text(str(os.getpid()))
+sys.argv = sys.argv[1:]
+exec(sys.argv[0])
+' "$@"
+      return
+    fi
     "$FIXTURE_PYTHON" "$@"
   else
     printf '%s\\n' "$*" >> "$FIXTURE_CALLS"
@@ -35,6 +50,9 @@ uv() {
 }
 git() {
   if [[ "$FIXTURE_ABORT" == before-checkout && "$1" == checkout ]]; then kill -KILL "$$"; fi
+  if [[ "$FIXTURE_ABORT" == kill-supervisor && "$1" == checkout ]]; then
+    "$FIXTURE_PYTHON" "$FIXTURE_PAUSE" || return
+  fi
   command git "$@"
 }
 mv() {
@@ -64,6 +82,11 @@ function git {
   if ($env:FIXTURE_ABORT -eq 'before-checkout' -and $args -contains 'checkout') {
     Stop-Process -Id $PID -Force
   }
+  if ($env:FIXTURE_ABORT -eq 'kill-supervisor' -and $args -contains 'checkout') {
+    [IO.File]::WriteAllText($env:FIXTURE_SUPERVISOR, [string]$PID)
+    & $env:FIXTURE_PYTHON $env:FIXTURE_PAUSE git.exe @args
+    return
+  }
   git.exe @args
 }
 function Move-Item($LiteralPath, $Destination) {
@@ -77,6 +100,27 @@ function uv {
   $global:LASTEXITCODE = 0
 }
 function Start-Job($ScriptBlock) {}
+"""
+
+PAUSED_CHECKOUT = """
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+Path(os.environ["FIXTURE_READY"]).touch()
+resume = Path(os.environ["FIXTURE_RESUME"])
+deadline = time.monotonic() + 25
+try:
+    while not resume.exists():
+        if time.monotonic() >= deadline:
+            sys.exit("The fixture checkout did not receive its resume signal.")
+        time.sleep(0.05)
+    if len(sys.argv) > 1:
+        sys.exit(subprocess.call(sys.argv[1:]))
+finally:
+    Path(os.environ["FIXTURE_DONE"]).touch()
 """
 
 
@@ -102,13 +146,13 @@ def make_release_source(source, env):
             git(source, env, "tag", f"v{version}")
 
 
-def run_installer(command, wrapper, cwd, target, asset, env, abort=""):
-    """Run the selected script with HTTP and app startup replaced by fixture stubs."""
+def installer_environment(wrapper, target, asset, env, abort):
+    """Set up the installer stubs and clear the logs from the previous invocation."""
     calls = wrapper.parent / "uv-calls"
     calls.unlink(missing_ok=True)
     downloads = wrapper.parent / "asset-downloads"
     downloads.unlink(missing_ok=True)
-    installer_env = {
+    return {
         **env,
         "MARGINALIA_DIR": target.as_posix(),
         "FIXTURE_ASSET": asset.as_posix(),
@@ -117,6 +161,11 @@ def run_installer(command, wrapper, cwd, target, asset, env, abort=""):
         "FIXTURE_ABORT": abort,
         "FIXTURE_PYTHON": Path(sys.executable).as_posix(),
     }
+
+
+def run_installer(command, wrapper, cwd, target, asset, env, abort="", expected_error=""):
+    """Run the selected script with HTTP and app startup replaced by fixture stubs."""
+    installer_env = installer_environment(wrapper, target, asset, env, abort)
     result = subprocess.run(
         [*command, wrapper.as_posix()],
         cwd=cwd,
@@ -128,6 +177,9 @@ def run_installer(command, wrapper, cwd, target, asset, env, abort=""):
     )
     log = result.stdout + result.stderr
     print(log, end="")
+    if expected_error:
+        assert expected_error in log
+    calls = Path(installer_env["FIXTURE_CALLS"])
     return result.returncode, calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
 
 
@@ -150,7 +202,9 @@ def verify_busy_port(command, wrapper, target, asset, env):
 
         probe = executor.submit(hold_connection)
         try:
-            status, calls = run_installer(command, wrapper, target, target, asset, env)
+            status, calls = run_installer(
+                command, wrapper, target, target, asset, env, expected_error="Stop the app on http://localhost:8000"
+            )
         finally:
             completed.set()
         assert probe.result() == b""
@@ -163,6 +217,76 @@ def verify_busy_port(command, wrapper, target, asset, env):
     assert (target / "providers.toml").read_bytes() == b'provider = "local-fixture"\n'
     assert (target / "data/preserved.txt").read_bytes() == b"mock runtime data"
     assert not list(target.glob(".marginalia-install*"))
+
+
+def wait_for_checkout(condition):
+    """Wait for one of the isolated checkout fixture's signals."""
+    deadline = time.monotonic() + 10
+    while not condition():
+        if time.monotonic() >= deadline:
+            raise AssertionError("The paused checkout did not reach its expected state.")
+        time.sleep(0.05)
+
+
+def verify_lock_lifetime(command, wrapper, target, asset, env):
+    """Terminate only the supervisor while its checkout child still holds the lock."""
+    workspace = wrapper.parent
+    gate = workspace / "pause-checkout.py"
+    gate.write_text(PAUSED_CHECKOUT, encoding="utf-8")
+    supervisor = workspace / "supervisor-pid"
+    ready = workspace / "checkout-ready"
+    resume = workspace / "checkout-resume"
+    done = workspace / "checkout-done"
+    first_env = installer_environment(wrapper, target, asset, env, "kill-supervisor")
+    first_env.update(
+        FIXTURE_PAUSE=gate.as_posix(),
+        FIXTURE_SUPERVISOR=supervisor.as_posix(),
+        FIXTURE_READY=ready.as_posix(),
+        FIXTURE_RESUME=resume.as_posix(),
+        FIXTURE_DONE=done.as_posix(),
+    )
+    output = workspace / "aborted-supervisor.log"
+    with output.open("w", encoding="utf-8") as log:
+        first = subprocess.Popen(
+            [*command, wrapper.as_posix()], cwd=target, env=first_env, stdout=log, stderr=subprocess.STDOUT
+        )
+        try:
+            wait_for_checkout(ready.is_file)
+            pid = int(supervisor.read_text(encoding="utf-8"))
+            os.kill(pid, signal.SIGTERM if os.name == "nt" else signal.SIGKILL)
+            assert first.wait(timeout=10) != 0
+            status, calls = run_installer(
+                command, wrapper, target, target, asset, env, expected_error="installation lock"
+            )
+            assert status != 0 and not calls
+            assert not (workspace / "asset-downloads").exists()
+            assert (target / "backend-version").read_bytes() == b"1.3.0"
+            assert not (target / "frontend/dist").exists()
+        finally:
+            resume.touch()
+            first.wait(timeout=15)
+            if ready.is_file():
+                wait_for_checkout(done.is_file)
+
+    if wrapper.suffix == ".sh":
+        wait_for_checkout(lambda: not (target / ".marginalia-install").exists())
+    assert (target / "backend-version").read_bytes() == b"1.4.0"
+    print(output.read_text(encoding="utf-8", errors="replace"), end="")
+    status, calls = run_installer(command, wrapper, target, target, asset, env)
+    assert status == 0 and calls == ["sync", "run marginalia"]
+    assert (target / "backend-version").read_bytes() == b"1.4.0"
+    assert (target / "frontend/dist/assets/v1.4.js").read_bytes() == b"new interface"
+    assert (target / "providers.toml").read_bytes() == b'provider = "local-fixture"\n'
+    assert (target / "data/preserved.txt").read_bytes() == b"mock runtime data"
+    assert not list(target.glob(".marginalia-install*"))
+
+
+def reset_legacy_install(target, env, dist, stale):
+    """Restore the v1.3 source and bundle before the next upgrade case."""
+    git(target, env, "checkout", "-B", "main", "v1.3.0")
+    (dist / "assets" / "v1.4.js").unlink()
+    stale.write_bytes(b"old asset")
+    (dist / "index.html").write_bytes(b"old interface")
 
 
 def verify_upgrade(workspace, shell, executable):
@@ -242,10 +366,10 @@ def verify_upgrade(workspace, shell, executable):
         assert (target / "data" / "preserved.txt").read_bytes() == b"mock runtime data"
         assert not stale.exists()
         assert not list(target.glob(".marginalia-install*"))
-        git(target, env, "checkout", "-B", "main", "v1.3.0")
-        (dist / "assets" / "v1.4.js").unlink()
-        stale.write_bytes(b"old asset")
-        (dist / "index.html").write_bytes(b"old interface")
+        reset_legacy_install(target, env, dist, stale)
+
+    verify_lock_lifetime(command, wrapper, target, asset, env)
+    reset_legacy_install(target, env, dist, stale)
 
     if shell == "powershell" and os.name == "nt":
         junction = workspace / "managed alias"

@@ -13,3 +13,4 @@
 - [x] 2.3 Verify a clean install and a developer checkout with a local build. Validate the OpenSpec change.
 - [x] 2.4 Verify forced interruption before checkout and after frontend publication, then recover the staged release without downloading it again.
 - [x] 2.5 Verify managed install detection through a Windows junction in PowerShell 5.1 and 7, and confirm both entry points stop when the app port accepts a TCP connection without an HTTP response.
+- [x] 2.6 Terminate the installer supervisor while its checkout child is paused, then verify that a competing installer cannot enter until the child exits.

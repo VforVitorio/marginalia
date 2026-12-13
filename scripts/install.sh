@@ -122,21 +122,38 @@ if not os.path.lexists(os.path.join(target, ".git")):
     origin = os.environ["PROJECT_URL"] + ".git"
     subprocess.check_call(["git", "remote", "add", "origin", origin], cwd=target)
 git_dir = subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=target, text=True).strip()
+lock_path = os.path.join(git_dir, "marginalia-install")
+
+def open_install_lock(path):
+    if os.name != "nt":
+        return open(path, "a+b")
+
+    from ctypes import WinDLL, WinError, get_last_error, wintypes
+    from msvcrt import open_osfhandle
+
+    create_file = WinDLL("kernel32", use_last_error=True).CreateFileW
+    create_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create_file.restype = wintypes.HANDLE
+    generic_read_write = 0xC0000000
+    no_sharing = 0
+    open_always = 4
+    normal_file = 0x80
+    handle = create_file(path, generic_read_write, no_sharing, None, open_always, normal_file, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise WinError(get_last_error())
+    return os.fdopen(open_osfhandle(handle, os.O_RDWR | os.O_BINARY), "r+b")
+
 try:
-    lock = open(os.path.join(git_dir, "marginalia-install"), "a+b")
-except OSError:
-    sys.exit("Another installer holds the installation lock.")
-with lock:
-    try:
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
+    with open_install_lock(lock_path) as lock:
+        if os.name != "nt":
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        sys.exit("Another installer holds the installation lock.")
-    sys.exit(int(subprocess.call([bash, "-c", command], cwd=target) != 0))
+        # The child and its commands keep the lock open even if Python is killed.
+        status = subprocess.call([bash, "-c", command], cwd=target, stdin=lock)
+except OSError:
+    sys.exit("Could not acquire the installation lock or start the installer. Another installer may be running.")
+sys.exit(int(status != 0))
 ' "$DIR" "$BASH" "$command"
   [[ ! -e "$DIR/.marginalia-install/commit" ]] || fail "Rerun the installer to recover the interrupted release."
 )
