@@ -4,7 +4,7 @@
 
 ### Requirement: Compare conflicting transcripts before saving a copy
 
-When ordinary export conflicts with an existing readable Markdown transcript, the application SHALL show the existing note and the Markdown it would generate. It SHALL show the name of an available sibling copy. A preview SHALL leave the vault untouched. Preview and copy requests with a non-loopback HTTP host SHALL be rejected.
+When ordinary export conflicts with an existing readable Markdown transcript, the application SHALL show the existing note and the Markdown it would generate. It SHALL show the name of an available sibling copy. A preview SHALL leave the vault untouched. Preview and copy SHALL use the folder saved in settings and reject a vault path in their request bodies. Requests with a non-loopback HTTP host SHALL be rejected.
 
 #### Scenario: An existing note conflicts with the transcript
 
@@ -12,6 +12,11 @@ When ordinary export conflicts with an existing readable Markdown transcript, th
 - **THEN** the user can view the existing and generated Markdown and compare their differences
 - **AND** the app shows the proposed filename for a separate copy
 - **AND** requesting this preview writes no files
+
+#### Scenario: The selected export folder cannot be saved
+
+- **WHEN** the app cannot persist the selected export folder after a conflict
+- **THEN** it shows a retryable error and does not request the comparison
 
 #### Scenario: The request uses a non-loopback HTTP host
 
@@ -29,7 +34,7 @@ The app SHALL write only the reviewed transcript to the proposed free sibling pa
 
 #### Scenario: The comparison is stale
 
-- **WHEN** the existing Markdown, the generated Markdown, or the availability of the proposed copy path changes before confirmation
+- **WHEN** the saved vault, the existing Markdown, the generated Markdown, or the availability of the proposed copy path changes before confirmation
 - **THEN** the app refuses to write the copy and lets the user refresh the comparison
 
 #### Scenario: A path is unsafe or the conflict cannot be previewed

@@ -106,6 +106,7 @@ export interface ExportConflictPreview {
   generated: string;
   diff: string | null;
   token: string;
+  vault_path: string;
 }
 
 // ── Error class ──────────────────────────────────────────────────────────────
@@ -347,17 +348,17 @@ export async function exportJob(
   });
 }
 
-export function getExportConflict(jobId: string, req: ExportRequest): Promise<ExportConflictPreview> {
+export function getExportConflict(jobId: string, targetDir?: string): Promise<ExportConflictPreview> {
   return apiFetch<ExportConflictPreview>(`/jobs/${jobId}/export/conflict`, {
     method: "POST",
-    body: JSON.stringify(req),
+    body: JSON.stringify({ target_dir: targetDir }),
   });
 }
 
-export function exportJobCopy(jobId: string, req: ExportRequest, token: string): Promise<ExportResult> {
+export function exportJobCopy(jobId: string, targetDir: string | undefined, token: string): Promise<ExportResult> {
   return apiFetch<ExportResult>(`/jobs/${jobId}/export/copy`, {
     method: "POST",
-    body: JSON.stringify({ ...req, preview_token: token }),
+    body: JSON.stringify({ target_dir: targetDir, preview_token: token }),
   });
 }
 

@@ -4,8 +4,8 @@
  * Pre-fills vault_path and strategies from settings (already loaded by App).
  * On a successful export, persists the vault path and strategies back via
  * `updateSettings` so the next session (and any later visit to this step)
- * remembers them (issue #146 / FE-09) — target_dir stays per-export, it isn't
- * a durable preference.
+ * remembers them. A conflict comparison uses the saved folder, so the selected
+ * folder is saved before the comparison. The subfolder stays per-export.
  *
  * Vault-path suggestions: fetched from the backend on mount and on the
  * "Detect" button click. Rendered as clickable chips; clicking fills the
@@ -36,9 +36,7 @@ interface ExportProps {
   settings: Settings | null;
   onBack: () => void;
   onDone: () => void;
-  /** Called after a successful export with the freshly persisted settings, so
-   * App's copy stays in sync (e.g. re-entering Export in the same session
-   * shows the just-saved vault path instead of the stale pre-export one). */
+  /** Keeps the app's settings current when the user saves an export folder or strategy. */
   onSettingsChange?: (settings: Settings) => void;
 }
 
@@ -107,21 +105,36 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
     try {
       const res = await exportJob(jobId, request);
       setResult(res);
-      void persistExportSettings(request.vault_path, request.strategies);
+      void persistExportSettings({ vault_path: request.vault_path, strategies: request.strategies });
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        try {
-          const preview = await getExportConflict(jobId, request);
-          setConflict({ preview, request });
-          setStale(false);
-          return;
-        } catch {
-          // Other conflicts, such as a blocked folder index, still show the original error.
-        }
+        await compareConflict(request, err.message);
+      } else {
+        setError(errorMessage(err));
       }
-      setError(errorMessage(err));
     } finally {
       setExporting(false);
+    }
+  }
+
+  async function compareConflict(request: ExportRequest, fallbackMessage?: string) {
+    try {
+      await saveExportSettings({ vault_path: request.vault_path });
+    } catch {
+      setError("Could not save the export folder. Check that the local server is running and try again.");
+      return;
+    }
+
+    try {
+      const preview = await getExportConflict(jobId, request.target_dir);
+      if (preview.vault_path !== request.vault_path) {
+        setError("The saved export folder changed. Try the comparison again.");
+        return;
+      }
+      setConflict({ preview, request });
+      setStale(false);
+    } catch (err) {
+      setError(fallbackMessage ?? errorMessage(err));
     }
   }
 
@@ -131,9 +144,9 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
     setError(null);
     try {
       const { preview, request } = conflict;
-      setResult(await exportJobCopy(jobId, request, preview.token));
+      setResult(await exportJobCopy(jobId, request.target_dir, preview.token));
       setConflict(null);
-      void persistExportSettings(request.vault_path, request.strategies);
+      void persistExportSettings({ strategies: request.strategies });
     } catch (err) {
       setStale(err instanceof ApiError && err.status === 409);
       setError(errorMessage(err));
@@ -147,11 +160,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
     setExporting(true);
     setError(null);
     try {
-      const preview = await getExportConflict(jobId, conflict.request);
-      setConflict({ ...conflict, preview });
-      setStale(false);
-    } catch (err) {
-      setError(errorMessage(err));
+      await compareConflict(conflict.request);
     } finally {
       setExporting(false);
     }
@@ -163,21 +172,17 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
     setError(null);
   }
 
-  /**
-   * Remembers the vault path + strategies for next session (issue #146).
-   * Fires only after a successful export, so a half-typed or invalid path
-   * never gets persisted. Best-effort: the export already succeeded, so a
-   * persistence failure is silently dropped rather than surfaced as an error.
-   */
-  async function persistExportSettings(vaultPathToSave: string, strategiesToSave: string[]) {
+  async function saveExportSettings(settingsToSave: Partial<Settings>) {
+    const updated = await updateSettings(settingsToSave);
+    onSettingsChange?.(updated);
+  }
+
+  /** Remembers the export choices after the file has already been saved. */
+  async function persistExportSettings(settingsToSave: Partial<Settings>) {
     try {
-      const updated = await updateSettings({
-        vault_path: vaultPathToSave,
-        strategies: strategiesToSave,
-      });
-      onSettingsChange?.(updated);
+      await saveExportSettings(settingsToSave);
     } catch {
-      // Best-effort — see docstring above.
+      // The export succeeded even if remembering the choices failed.
     }
   }
 

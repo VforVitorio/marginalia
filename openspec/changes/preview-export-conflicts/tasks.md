@@ -11,3 +11,4 @@
 ## 3. Verify the integrated paths
 
 - [x] 3.1 Run the applicable checks and exercise PDF import, OCR, conflict, stale refresh, and Markdown copy using the app.
+- [x] 3.2 Verify the saved-folder API contract and blocked comparison when settings persistence fails, including a changed vault and the production browser flow.

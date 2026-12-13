@@ -58,6 +58,7 @@ class ExportConflictPreview:
     generated: str
     diff: str | None
     token: str
+    vault_path: str
 
 
 @dataclass(frozen=True)
@@ -446,9 +447,9 @@ def _plan_conflict_copy(root: Path, source: NoteSource) -> _CopyPlan:
     return _CopyPlan(original, destination, existing, generated, token, directory_id)
 
 
-def preview_export_conflict(source: NoteSource, vault_root: Path) -> ExportConflictPreview:
+def preview_export_conflict(source: NoteSource, vault_root: str | Path) -> ExportConflictPreview:
     """Read the real notes and propose a filename without writing files."""
-    root = _resolve_directory(vault_root, str(vault_root))
+    root = _resolve_directory(Path(vault_root), str(vault_root))
     with _EXPORT_LOCK:
         plan = _plan_conflict_copy(root, source)
     existing_lines = plan.existing.splitlines()
@@ -463,6 +464,7 @@ def preview_export_conflict(source: NoteSource, vault_root: Path) -> ExportConfl
         plan.generated,
         diff,
         plan.token,
+        str(vault_root),
     )
 
 

@@ -16,6 +16,7 @@ from marginalia.api.deps import get_active_engine, get_store
 from marginalia.api.schemas import (
     CreateJobOut,
     ExportBody,
+    ExportConflictBody,
     ExportCopyBody,
     ExportOut,
     JobOut,
@@ -151,12 +152,12 @@ def export_job(job_id: str, body: ExportBody, store: JobStore = Depends(get_stor
 
 @router.post("/jobs/{job_id}/export/conflict", dependencies=[Depends(_require_local_host)])
 def export_conflict(
-    job_id: str, body: ExportBody, response: Response, store: JobStore = Depends(get_store)
+    job_id: str, body: ExportConflictBody, response: Response, store: JobStore = Depends(get_store)
 ) -> ExportConflictPreview:
     """Compare the original and the generated transcript without changing either file."""
     source = _export_source(store, job_id, body.target_dir)
     try:
-        preview = preview_export_conflict(source, Path(body.vault_path))
+        preview = preview_export_conflict(source, _saved_export_vault())
     except ExportCollisionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from None
     except ValueError:
@@ -170,12 +171,19 @@ def export_copy(job_id: str, body: ExportCopyBody, store: JobStore = Depends(get
     """Create the reviewed copy without replacing an existing note."""
     source = _export_source(store, job_id, body.target_dir)
     try:
-        written = save_export_copy(source, Path(body.vault_path), body.preview_token)
+        written = save_export_copy(source, Path(_saved_export_vault()), body.preview_token)
     except ExportCollisionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from None
     except ValueError:
         raise HTTPException(status_code=400, detail="Export path escapes the vault.") from None
     return ExportOut(written=[str(written)])
+
+
+def _saved_export_vault() -> str:
+    vault_path = load_settings().vault_path
+    if not vault_path or not vault_path.strip():
+        raise HTTPException(status_code=409, detail="Save an export folder before comparing or saving a copy.")
+    return vault_path
 
 
 def _export_source(store: JobStore, job_id: str, target_dir: str) -> NoteSource:
