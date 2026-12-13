@@ -11,6 +11,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
 import {
+  CHATGPT_PROVIDER_ID,
   getProvidersStatus,
   getSettings,
   selectProvider,
@@ -21,6 +22,7 @@ import { loadActiveJob, saveActiveJob } from "./lib/activeJob";
 import { animateStepSwap, prefersReducedMotion } from "./lib/motion";
 
 import { StepIndicator } from "./components/StepIndicator";
+import { ChatGPTPlanNotice } from "./components/ChatGPTPanel";
 import { ProviderPicker } from "./components/ProviderPicker";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { OnboardingModal } from "./components/OnboardingModal";
@@ -70,12 +72,17 @@ export default function App() {
   const [providersLoading, setProvidersLoading] = useState(true);
   const [providerSelectPending, setProviderSelectPending] = useState(false);
   const [providerSelectError, setProviderSelectError] = useState<string | null>(null);
+  const providerRequest = useRef(0);
 
   const activeProvider = providerSnapshot?.settings_readable ? providerSnapshot.active : null;
   const shownProvider = providerSnapshot?.providers.find(({ id }) => id === activeProvider);
   const shownAccount = shownProvider?.requires_account ? providerSnapshot?.active_account_id ?? null : null;
   const needsProviderAccount = Boolean(shownProvider?.requires_account && !shownAccount);
-  const shownSelection = shownProvider?.current_model?.trim() && !needsProviderAccount
+  const chatGPTNeedsSetup = shownProvider?.id === CHATGPT_PROVIDER_ID && shownProvider.state !== "ready";
+  const showChatGPTPlanNotice = providerSnapshot?.providers.some(({ id, plan_notice }) =>
+    id === CHATGPT_PROVIDER_ID && plan_notice
+  );
+  const shownSelection = shownProvider?.current_model?.trim() && !needsProviderAccount && !chatGPTNeedsSetup
     ? { provider_id: shownProvider.id, model: shownProvider.current_model, account_id: shownAccount }
     : null;
 
@@ -97,11 +104,15 @@ export default function App() {
     // (FE-17) — nothing to do here.
 
     // Non-blocking — render the Import step even if backend is down.
+    let active = true;
+    const requestId = ++providerRequest.current;
     Promise.allSettled([getProvidersStatus(), getSettings()]).then(([prov, sett]) => {
-      if (prov.status === "fulfilled") setProviderSnapshot(prov.value);
+      if (!active) return;
+      if (prov.status === "fulfilled" && requestId === providerRequest.current) setProviderSnapshot(prov.value);
       if (sett.status === "fulfilled") setSettings(sett.value);
       setProvidersLoading(false);
     });
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -194,14 +205,15 @@ export default function App() {
     setShowOnboarding(false);
   }
 
-  async function refreshProviders() {
+  const refreshProviders = useCallback(async () => {
+    const requestId = ++providerRequest.current;
     try {
       const fresh = await getProvidersStatus();
-      setProviderSnapshot(fresh);
+      if (requestId === providerRequest.current) setProviderSnapshot(fresh);
     } catch {
       // Backend unreachable — keep the last known status.
     }
-  }
+  }, []);
 
   /**
    * Selects a provider/model. Tracks a pending flag so ProviderPicker can show a
@@ -213,11 +225,11 @@ export default function App() {
    * Returns whether the selection succeeded so the picker only closes its
    * popover on success — on failure it stays open with the error visible.
    */
-  async function handleProviderSelect(providerId: string, model?: string): Promise<boolean> {
+  async function handleProviderSelect(providerId: string, model?: string, accountId?: string): Promise<boolean> {
     setProviderSelectPending(true);
     setProviderSelectError(null);
     try {
-      const updated = await selectProvider({ provider_id: providerId, model });
+      const updated = await selectProvider({ provider_id: providerId, model, account_id: accountId });
       setSettings(updated);
       await refreshProviders();
       return true;
@@ -233,6 +245,7 @@ export default function App() {
 
   return (
     <>
+      {showChatGPTPlanNotice && !showOnboarding && <ChatGPTPlanNotice onRefresh={refreshProviders} />}
       {showOnboarding && (
         <OnboardingModal onClose={handleOnboardingClose} />
       )}
@@ -267,6 +280,7 @@ export default function App() {
               <ProviderPicker
                 status={providerSnapshot?.providers ?? null}
                 active={activeProvider}
+                activeAccountId={providerSnapshot?.active_account_id ?? null}
                 loading={providersLoading}
                 selecting={providerSelectPending}
                 selectError={providerSelectError}

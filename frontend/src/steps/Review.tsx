@@ -3,7 +3,8 @@
  */
 
 import { memo, useCallback, useLayoutEffect, useState } from "react";
-import { pageImageUrl, type OcrSelection, type ProviderStatus } from "../api/client";
+import { CHATGPT_PROVIDER_ID, pageImageUrl, type OcrSelection, type ProviderStatus } from "../api/client";
+import { ChatGPTUsageLink } from "../components/ChatGPTPanel";
 import type { StreamPage } from "../lib/sse";
 import { canEditReviewPage, canExportReview } from "../lib/reviewReducer";
 import { ErrorBanner } from "../components/ErrorBanner";
@@ -94,8 +95,15 @@ export function Review({
     hasIncompleteText && (ocrStatus === "stopped" || ocrStatus === "error")
       ? "Restarting OCR replaces unfinished text."
       : null;
-  const providerName = (selection: OcrSelection) =>
-    providers?.find(({ id }) => id === selection.provider_id)?.display_name ?? selection.provider_id;
+  function selectionLabel(ocr: OcrSelection) {
+    const provider = providers?.find(({ id }) => id === ocr.provider_id);
+    if (ocr.provider_id !== CHATGPT_PROVIDER_ID) {
+      return `${provider?.display_name ?? ocr.provider_id} · ${ocr.model}`;
+    }
+    const account = provider?.accounts?.find(({ id }) => id === ocr.account_id);
+    const model = selection?.account_id === ocr.account_id ? provider?.model_names?.[ocr.model] : undefined;
+    return `ChatGPT plan · ${account?.label ?? "Saved account"} · ${model ?? ocr.model}`;
+  }
 
   if (initialLoading) {
     return (
@@ -132,7 +140,10 @@ export function Review({
             {savingEdits && " Saving edits…"}
             {restartNotice && ` ${restartNotice}`}
           </p>
-          {binding && <p className="text-xs text-muted mt-0.5">{providerName(binding)} · {binding.model}</p>}
+          {binding && <p className="text-xs text-muted mt-0.5 break-words">{selectionLabel(binding)}</p>}
+          {binding?.provider_id === CHATGPT_PROVIDER_ID && (
+            <p className="text-xs mt-0.5"><ChatGPTUsageLink /></p>
+          )}
         </div>
 
         {/* Progress bar */}
@@ -203,7 +214,7 @@ export function Review({
           onClick={() => resume(selection)}
           disabled={pendingWork || selectingProvider}
         >
-          Continue with {providerName(selection)} · {selection.model}
+          Continue with {selectionLabel(selection)}
         </button>
       )}
       {paused && needsProviderAccount && (

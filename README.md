@@ -56,6 +56,8 @@ The exported files are editable in Markdown or text editors. Callouts, math, Mer
 
 Local OCR with a runtime on the same machine keeps the page images on that machine. Cloud OCR sends page images to the selected provider. Claude and Gemini use the billing associated with the API key. The ChatGPT preview uses eligible plan usage through [OpenAI's sign-in flow for local open source apps](https://developers.openai.com/siwc/token-sharing-open-source), subject to account availability and usage limits.
 
+To try the ChatGPT preview, open the provider menu, continue with ChatGPT, and grant plan-use permission. Then select the saved account and one of its listed models. OCR jobs keep the account and model selected at import until you explicitly change them in Review. You can check limits or disconnect Marginalia in [ChatGPT usage settings](https://chatgpt.com/settings/usage).
+
 ## Development
 
 Clone the repository and copy `providers.example.toml` to `providers.toml`. Run `scripts/run.sh` on macOS or Linux, or `.\scripts\run.ps1` on Windows. The source build needs a Node version supported by the frontend lockfile, such as Node 22.13 or later in the Node 22 series.
