@@ -9,7 +9,7 @@
 ## 2. Verify labeling behavior
 
 - [x] 2.1 Run local resolver cases for eligible pull request, same-repository push, and manual dispatch events, plus invalid repository, SHA, base, closed pull request, and non-integer inputs; verify accepted numbers and rejected cases.
-- [ ] 2.2 After the workflow reaches `main`, observe an eligible real CI completion and manual dispatch; verify both runs apply configured labels to an open pull request targeting `main` or `dev`.
+- [x] 2.2 After the workflow reached `main`, a real CI completion and manual dispatch both applied `area: docs` to open PR #252; verify runs 49134039818 and 49134150370.
 
 ## Workflow follow-up
 
