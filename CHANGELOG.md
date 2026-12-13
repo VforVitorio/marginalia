@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.4.1](https://github.com/VforVitorio/marginalia/compare/v1.4.0...v1.4.1) (2026-12-13)
+
+
+### Documentation
+
+* **openspec:** archive completed v1.4 changes ([1814a3b](https://github.com/VforVitorio/marginalia/commit/1814a3bd73c3c24b4738d9a05f415a368901b977))
+* **openspec:** promote verified 1.4 specifications ([5482272](https://github.com/VforVitorio/marginalia/commit/54822727ca3c2c70803831cba1b4c6e54c77a8c7))
+* **openspec:** record labeler verification ([74bac31](https://github.com/VforVitorio/marginalia/commit/74bac314cb480c8d0564dc2dee30338cf4c2867e))
+* **openspec:** sync and archive v1.4 changes ([08d0089](https://github.com/VforVitorio/marginalia/commit/08d0089464e183fea2478b354066cc985407e905))
+
 ## [1.4.0](https://github.com/VforVitorio/marginalia/compare/v1.3.0...v1.4.0) (2026-12-13)
 
 
