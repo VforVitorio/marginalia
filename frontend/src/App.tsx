@@ -2,14 +2,13 @@
  * App — root of the marginalia SPA.
  *
  * Owns the three-step flow state machine: Import → Review → Export.
- * Animates step transitions with GSAP (slide + fade). Loads provider and
+ * Animates step transitions with browser animations. Loads provider and
  * settings data once and passes them down.
  *
  * Theme is managed by ThemeToggle (persisted to localStorage).
  */
 
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import gsap from "gsap";
 
 import {
   getProvidersStatus,
@@ -19,7 +18,7 @@ import {
   type Settings,
 } from "./api/client";
 import { loadActiveJob, saveActiveJob } from "./lib/activeJob";
-import { prefersReducedMotion } from "./lib/motion";
+import { animateStepSwap, prefersReducedMotion } from "./lib/motion";
 
 import { StepIndicator } from "./components/StepIndicator";
 import { ProviderPicker } from "./components/ProviderPicker";
@@ -79,6 +78,9 @@ export default function App() {
 
   // Ref for the animated step container.
   const stepContainerRef = useRef<HTMLDivElement>(null);
+  const cancelStepAnimation = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => cancelStepAnimation.current?.(), []);
 
   // ── Bootstrap: load settings + providers ────────────────────────────────
 
@@ -104,7 +106,7 @@ export default function App() {
     return () => window.removeEventListener("beforeunload", warnBeforeUnload);
   }, [reviewHasPendingWork]);
 
-  // ── GSAP step transition ─────────────────────────────────────────────────
+  // ── Step transition ──────────────────────────────────────────────────────
 
   function canLeaveReview() {
     return step !== "review" || !reviewHasPendingWorkRef.current;
@@ -118,33 +120,21 @@ export default function App() {
     if (!transitionAllowed()) return;
     const el = stepContainerRef.current;
 
-    // No container or reduced motion → swap instantly. Still move focus into the
-    // new step so keyboard / screen-reader users follow the change (WCAG 2.4.3).
-    if (!el || prefersReducedMotion()) {
-      setStep(nextStep);
+    function swapStep() {
+      // A save or a lifecycle request can start while Review is fading out.
+      if (transitionAllowed()) setStep(nextStep);
       el?.focus({ preventScroll: true });
+    }
+
+    cancelStepAnimation.current?.();
+    cancelStepAnimation.current = null;
+    if (!el || prefersReducedMotion()) {
+      swapStep();
       return;
     }
 
-    // Exit current step.
-    gsap.to(el, {
-      opacity: 0,
-      y: nextStep === "import" ? 20 : -20, // back = down, forward = up
-      duration: 0.2,
-      ease: "power2.in",
-      onComplete: () => {
-        // A save or a lifecycle request can start while Review is fading out.
-        if (transitionAllowed()) setStep(nextStep);
-        // Move focus into the new step (keyboard / SR users follow the change).
-        el.focus({ preventScroll: true });
-        // Enter next step.
-        gsap.fromTo(
-          el,
-          { opacity: 0, y: nextStep === "import" ? -20 : 20 },
-          { opacity: 1, y: 0, duration: 0.25, ease: "power2.out" },
-        );
-      },
-    });
+    const exitY = nextStep === "import" ? 20 : -20;
+    cancelStepAnimation.current = animateStepSwap(el, exitY, 200, 250, swapStep);
   }
 
   // ── Event handlers ───────────────────────────────────────────────────────

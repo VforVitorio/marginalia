@@ -20,7 +20,7 @@ marginalia turns handwritten Kindle Scribe notebooks into Obsidian Markdown. It 
 | Local OCR | Qwen3-VL through Ollama or LM Studio |
 | Cloud OCR | Claude Agent SDK and OpenAI-compatible Gemini endpoint |
 | Export | Jinja2 templates |
-| Frontend | Vite, React, TypeScript, Tailwind, GSAP |
+| Frontend | Vite, React, TypeScript, Tailwind, Web Animations API |
 | Streaming | FastAPI `StreamingResponse` with SSE |
 
 ## 3. Project structure

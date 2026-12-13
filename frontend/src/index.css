@@ -67,7 +67,7 @@
 
 /* ── Reduced motion ────────────────────────────────────────── */
 /* Honour the OS "minimise motion" setting (WCAG 2.3.3). Neutralises CSS
-   animations/transitions globally; JS/GSAP guards live in the components. */
+   animations and transitions. Browser animations started from JavaScript check it separately. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
