@@ -1,5 +1,58 @@
 # Changelog
 
+## [1.4.0](https://github.com/VforVitorio/marginalia/compare/v1.3.0...v1.4.0) (2026-12-13)
+
+
+### Features
+
+* **chatgpt:** add account-bound plan OCR ([5dbd2ed](https://github.com/VforVitorio/marginalia/commit/5dbd2ed18834f2baee69e2fd06b8263f430ddc65))
+* **export:** preview conflicts and save a copy ([e536217](https://github.com/VforVitorio/marginalia/commit/e5362171eb4a3a5a651b99f55572d266aca42d12))
+* **export:** preview conflicts and save a copy ([ebaeeb7](https://github.com/VforVitorio/marginalia/commit/ebaeeb78d96db581239c912214c4b06345d1c9c6))
+* promote OCR and export improvements ([8780d13](https://github.com/VforVitorio/marginalia/commit/8780d1395bcd19ab157203baf7e4f9a744ae1f07))
+
+
+### Bug Fixes
+
+* **api:** reject blank OCR models ([17ddfcd](https://github.com/VforVitorio/marginalia/commit/17ddfcd05adff886e0e41b9b50d30c018e2f8581))
+* **ci:** add manual labeler fallback ([0c8c4ea](https://github.com/VforVitorio/marginalia/commit/0c8c4ea74150d2d45fd73b7896c25bb77cf27388))
+* **ci:** label PRs after branch push checks ([76d11e0](https://github.com/VforVitorio/marginalia/commit/76d11e03bf4824c4aefd015d2616ee18a1ddd643))
+* **ci:** replace blocked labeler trigger ([325cde9](https://github.com/VforVitorio/marginalia/commit/325cde9191ea7dc19e903a2247e6894ae12a69de))
+* **ci:** restrict manual labeling to main ([a313987](https://github.com/VforVitorio/marginalia/commit/a313987d483887a864fbb76d62ead4af3b8f1501))
+* **ci:** run labeler after trusted PR checks ([7e9600d](https://github.com/VforVitorio/marginalia/commit/7e9600d3226ceda7f71588b1b259029b2805b291))
+* **export:** confine private copies to the selected vault ([7929c99](https://github.com/VforVitorio/marginalia/commit/7929c995b25a64bb1a2fc043dc865495928e8846))
+* **export:** restrict conflict routes to loopback hosts ([4004ee9](https://github.com/VforVitorio/marginalia/commit/4004ee9b77f6db3ad064f609f6f653bbb8fb2e74))
+* **export:** use saved vault for conflict recovery ([2b24987](https://github.com/VforVitorio/marginalia/commit/2b24987b6fe8036c405681b3af935a7dffc4ab3d))
+* **export:** validate conflict job IDs at the route ([ce47151](https://github.com/VforVitorio/marginalia/commit/ce47151c8c7f06cb2b88e576ce975ca1d582cbb8))
+* **install:** keep lock across update child processes ([8b29df5](https://github.com/VforVitorio/marginalia/commit/8b29df5f3e3e84e761bdcc940daf42f682e478ee))
+* **install:** recover interrupted release upgrades ([6ea3f04](https://github.com/VforVitorio/marginalia/commit/6ea3f04b8d568890561026e84cef3edd859e7c2d))
+* **install:** update frontend with matching release ([e5fa061](https://github.com/VforVitorio/marginalia/commit/e5fa06195cff7e77493d31b8697c6d6e295b7c87))
+* **install:** update frontend with matching release ([b8bfcb9](https://github.com/VforVitorio/marginalia/commit/b8bfcb9f2367a4f1fd48d55ea43cbd79fbacf0c4))
+* **ocr:** preserve provider selection for each job ([53b07f3](https://github.com/VforVitorio/marginalia/commit/53b07f3fe705d2a47244be158d7af64b921acf70))
+* **ocr:** preserve provider selection for each job ([e4bd54d](https://github.com/VforVitorio/marginalia/commit/e4bd54d71af0c60a86a0ad8a59904694656cf40f))
+* **ocr:** use API keys for Claude transcription ([18f0de5](https://github.com/VforVitorio/marginalia/commit/18f0de527ef884ce8d7dae1f1632c138c1ec990e))
+* **ocr:** use API keys for Claude transcription ([42ec85b](https://github.com/VforVitorio/marginalia/commit/42ec85b8264e44d19928fff9e3e3649405972ed1))
+* **ocr:** use the job selection shown in each tab ([496e731](https://github.com/VforVitorio/marginalia/commit/496e731a906bc4c7aa18015dd06d773a8c9614e2))
+* **review:** give job status room on narrow screens ([bc6f9b1](https://github.com/VforVitorio/marginalia/commit/bc6f9b1ebdc8be967df18161ae1c324bdf627589))
+* **settings:** preserve settings when key migration cannot proceed ([2976257](https://github.com/VforVitorio/marginalia/commit/29762570888ac2f7062f6738f7147b12f2dcceba))
+
+
+### Performance Improvements
+
+* **frontend:** replace GSAP with browser animations ([0510ce4](https://github.com/VforVitorio/marginalia/commit/0510ce4cdc196d61614781969bf9f39a2dc54c2b))
+* **frontend:** replace GSAP with browser animations ([5fb3265](https://github.com/VforVitorio/marginalia/commit/5fb32650cc3602111d0d5533a3951bbba00fe849))
+
+
+### Documentation
+
+* align app and project descriptions with PDF and Markdown ([c981ab3](https://github.com/VforVitorio/marginalia/commit/c981ab34b1b09707b156450bb8ba8ef9a233736b))
+* align app and project descriptions with PDF and Markdown ([47f80d0](https://github.com/VforVitorio/marginalia/commit/47f80d0535904da39292b09bd9de20e51c7f91c7))
+* **openspec:** bind ChatGPT plan OCR to job accounts ([b8d0157](https://github.com/VforVitorio/marginalia/commit/b8d01572c3a815c0b53f6664eead2ff1658ba16c))
+* **openspec:** bind OCR jobs to providers ([bc5f776](https://github.com/VforVitorio/marginalia/commit/bc5f7762b829cb889916739fc48d73b552636764))
+* **openspec:** document labeler recovery ([47b0197](https://github.com/VforVitorio/marginalia/commit/47b0197c7975715d991dc42e4abb463e83019361))
+* **openspec:** plan ChatGPT plan OCR ([6b66cf4](https://github.com/VforVitorio/marginalia/commit/6b66cf487c4083bdf62a572d113949b13d6d2b88))
+* position Marginalia around handwritten PDFs and Markdown ([3458779](https://github.com/VforVitorio/marginalia/commit/3458779c7e327813b3ef77861b9d0dac9ebf112a))
+* position Marginalia around handwritten PDFs and Markdown ([d284e23](https://github.com/VforVitorio/marginalia/commit/d284e23f3759347189d687995df6b1ca288f9f11))
+
 ## [1.3.0](https://github.com/VforVitorio/marginalia/compare/v1.2.0...v1.3.0) (2026-12-12)
 
 ### Highlights
