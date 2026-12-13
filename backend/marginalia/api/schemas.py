@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from marginalia.jobs.store import JobStatus
 from marginalia.structure.mapper import Strategy
@@ -133,6 +133,20 @@ class ExportBody(BaseModel):
     # silently dropping it, so `jobs.py` no longer needs to `cast` the request body to `Strategy`.
     strategies: list[Strategy]
     target_dir: str = ""  # destination subfolder for loose uploads (ignored for scanned notebooks)
+
+
+class ExportConflictBody(BaseModel):
+    """Compare a blocked transcript in the folder saved in settings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_dir: str = ""
+
+
+class ExportCopyBody(ExportConflictBody):
+    """Confirm a previously reviewed export conflict."""
+
+    preview_token: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class ExportOut(BaseModel):

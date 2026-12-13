@@ -5,9 +5,12 @@ Thin router: each route delegates to the ingest / jobs / export services and sha
 
 from __future__ import annotations
 
+import re
 from pathlib import Path, PurePosixPath
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -15,6 +18,8 @@ from marginalia.api.deps import get_active_engine, get_store
 from marginalia.api.schemas import (
     CreateJobOut,
     ExportBody,
+    ExportConflictBody,
+    ExportCopyBody,
     ExportOut,
     JobOut,
     JobPageOut,
@@ -24,15 +29,28 @@ from marginalia.api.schemas import (
 )
 from marginalia.api.sse import sse_stream
 from marginalia.config import load_settings
-from marginalia.export.service import ExportCollisionError, export_notes
+from marginalia.export.service import (
+    ExportCollisionError,
+    ExportConflictPreview,
+    export_notes,
+    preview_export_conflict,
+    save_export_copy,
+)
 from marginalia.ingest.pdf import Notebook, load_notebook, render_pdf
 from marginalia.ingest.scan import scan_pdfs
 from marginalia.jobs.runner import stop_runner, tail_job
-from marginalia.jobs.store import JobRecord, JobStore, PageEditConflictError
+from marginalia.jobs.store import JOB_ID_PATTERN, JobRecord, JobStore, PageEditConflictError
 from marginalia.ocr.engine import OCREngine
 from marginalia.structure.mapper import NoteSource
 
 router = APIRouter()
+_LOOPBACK_HOST = re.compile(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?", re.IGNORECASE)
+ExportConflictJobId = Annotated[str, PathParam(pattern=JOB_ID_PATTERN, max_length=32)]
+
+
+def _require_local_host(request: Request) -> None:
+    if _LOOPBACK_HOST.fullmatch(request.headers.get("host", "")) is None:
+        raise HTTPException(status_code=403, detail="Open Marginalia on localhost to compare or save an export copy.")
 
 
 @router.get("/scan")
@@ -125,12 +143,7 @@ def edit_page(
 
 @router.post("/jobs/{job_id}/export")
 def export_job(job_id: str, body: ExportBody, store: JobStore = Depends(get_store)) -> ExportOut:
-    record = _load_or_404(store, job_id)
-    if record.status not in ("stopped", "done"):
-        raise HTTPException(status_code=409, detail="Complete or stop OCR before exporting.")
-    if record.status == "stopped" and not any(page.done or page.markdown.strip() for page in record.pages):
-        raise HTTPException(status_code=409, detail="There is no saved transcription to export.")
-    source = _note_source(record, body.target_dir)
+    source = _export_source(store, job_id, body.target_dir)
     try:
         written = export_notes([source], body.strategies, Path(body.vault_path))
     except ExportCollisionError as error:
@@ -138,6 +151,51 @@ def export_job(job_id: str, body: ExportBody, store: JobStore = Depends(get_stor
     except ValueError:
         raise HTTPException(status_code=400, detail="Export path escapes the vault.") from None
     return ExportOut(written=[str(path) for path in written])
+
+
+@router.post("/jobs/{job_id}/export/conflict", dependencies=[Depends(_require_local_host)])
+def export_conflict(
+    job_id: ExportConflictJobId, body: ExportConflictBody, response: Response, store: JobStore = Depends(get_store)
+) -> ExportConflictPreview:
+    """Compare the original and the generated transcript without changing either file."""
+    source = _export_source(store, job_id, body.target_dir)
+    try:
+        preview = preview_export_conflict(source, _saved_export_vault())
+    except ExportCollisionError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Export path escapes the vault.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return preview
+
+
+@router.post("/jobs/{job_id}/export/copy", dependencies=[Depends(_require_local_host)])
+def export_copy(job_id: ExportConflictJobId, body: ExportCopyBody, store: JobStore = Depends(get_store)) -> ExportOut:
+    """Create the reviewed copy without replacing an existing note."""
+    source = _export_source(store, job_id, body.target_dir)
+    try:
+        written = save_export_copy(source, Path(_saved_export_vault()), body.preview_token)
+    except ExportCollisionError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Export path escapes the vault.") from None
+    return ExportOut(written=[str(written)])
+
+
+def _saved_export_vault() -> str:
+    vault_path = load_settings().vault_path
+    if not vault_path or not vault_path.strip():
+        raise HTTPException(status_code=409, detail="Save an export folder before comparing or saving a copy.")
+    return vault_path
+
+
+def _export_source(store: JobStore, job_id: str, target_dir: str) -> NoteSource:
+    record = _load_or_404(store, job_id)
+    if record.status not in ("stopped", "done"):
+        raise HTTPException(status_code=409, detail="Complete or stop OCR before exporting.")
+    if record.status == "stopped" and not any(page.done or page.markdown.strip() for page in record.pages):
+        raise HTTPException(status_code=409, detail="There is no saved transcription to export.")
+    return _note_source(record, target_dir)
 
 
 async def _notebook_from_request(file: UploadFile | None, rel_path: str | None) -> Notebook:

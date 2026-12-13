@@ -4,25 +4,31 @@
  * Pre-fills vault_path and strategies from settings (already loaded by App).
  * On a successful export, persists the vault path and strategies back via
  * `updateSettings` so the next session (and any later visit to this step)
- * remembers them (issue #146 / FE-09) — target_dir stays per-export, it isn't
- * a durable preference.
+ * remembers them. A conflict comparison uses the saved folder, so the selected
+ * folder is saved before the comparison. The subfolder stays per-export.
  *
  * Vault-path suggestions: fetched from the backend on mount and on the
  * "Detect" button click. Rendered as clickable chips; clicking fills the
  * input. If none are found the chip row is hidden.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   exportJob,
+  exportJobCopy,
+  getExportConflict,
   getVaultSuggestions,
   updateSettings,
+  type ExportConflictPreview,
+  type ExportRequest,
   type ExportResult,
   type Settings,
 } from "../api/client";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { Spinner } from "../components/Spinner";
 import { SuggestionChips } from "../components/SuggestionChips";
+import { ExportConflict } from "./ExportConflict";
 
 interface ExportProps {
   jobId: string;
@@ -30,9 +36,7 @@ interface ExportProps {
   settings: Settings | null;
   onBack: () => void;
   onDone: () => void;
-  /** Called after a successful export with the freshly persisted settings, so
-   * App's copy stays in sync (e.g. re-entering Export in the same session
-   * shows the just-saved vault path instead of the stale pre-export one). */
+  /** Keeps the app's settings current when the user saves an export folder or strategy. */
   onSettingsChange?: (settings: Settings) => void;
 }
 
@@ -45,8 +49,12 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
   const [exporting, setExporting] = useState(false);
   const [result, setResult] = useState<ExportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<{ preview: ExportConflictPreview; request: ExportRequest } | null>(null);
+  const [stale, setStale] = useState(false);
   const [vaultSuggestions, setVaultSuggestions] = useState<string[]>([]);
   const [detectingVaults, setDetectingVaults] = useState(true);
+  const exportButton = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef(false);
 
   const loadVaultSuggestions = useCallback(() => {
     return getVaultSuggestions()
@@ -62,6 +70,13 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
     void loadVaultSuggestions();
   }, [loadVaultSuggestions]);
 
+  useEffect(() => {
+    if (!conflict && returnFocus.current) {
+      exportButton.current?.focus();
+      returnFocus.current = false;
+    }
+  }, [conflict]);
+
   function detectVaults() {
     setDetectingVaults(true);
     void loadVaultSuggestions();
@@ -69,7 +84,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
 
   function toggleStrategy(name: string) {
     // mirror is always on; other strategies are toggleable.
-    if (name === "mirror") return;
+    if (name === "mirror" || exporting) return;
     setStrategies((prev) =>
       prev.includes(name) ? prev.filter((s) => s !== name) : [...prev, name],
     );
@@ -82,38 +97,109 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
     }
     setExporting(true);
     setError(null);
+    const request = {
+      vault_path: vaultPath.trim(),
+      strategies,
+      target_dir: targetDir.trim() || undefined,
+    };
     try {
-      const trimmedVaultPath = vaultPath.trim();
-      const res = await exportJob(jobId, {
-        vault_path: trimmedVaultPath,
-        strategies,
-        target_dir: targetDir.trim() || undefined,
-      });
+      const res = await exportJob(jobId, request);
       setResult(res);
-      persistExportSettings(trimmedVaultPath, strategies);
+      void persistExportSettings({ vault_path: request.vault_path, strategies: request.strategies });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Export failed.");
+      if (err instanceof ApiError && err.status === 409) {
+        await compareConflict(request, err.message);
+      } else {
+        setError(errorMessage(err));
+      }
     } finally {
       setExporting(false);
     }
   }
 
-  /**
-   * Remembers the vault path + strategies for next session (issue #146).
-   * Fires only after a successful export, so a half-typed or invalid path
-   * never gets persisted. Best-effort: the export already succeeded, so a
-   * persistence failure is silently dropped rather than surfaced as an error.
-   */
-  async function persistExportSettings(vaultPathToSave: string, strategiesToSave: string[]) {
+  async function compareConflict(request: ExportRequest, fallbackMessage?: string) {
     try {
-      const updated = await updateSettings({
-        vault_path: vaultPathToSave,
-        strategies: strategiesToSave,
-      });
-      onSettingsChange?.(updated);
+      await saveExportSettings({ vault_path: request.vault_path });
     } catch {
-      // Best-effort — see docstring above.
+      setError("Could not save the export folder. Check that the local server is running and try again.");
+      return;
     }
+
+    try {
+      const preview = await getExportConflict(jobId, request.target_dir);
+      if (preview.vault_path !== request.vault_path) {
+        setError("The saved export folder changed. Try the comparison again.");
+        return;
+      }
+      setConflict({ preview, request });
+      setStale(false);
+    } catch (err) {
+      setError(fallbackMessage ?? errorMessage(err));
+    }
+  }
+
+  async function handleCopy() {
+    if (!conflict) return;
+    setExporting(true);
+    setError(null);
+    try {
+      const { preview, request } = conflict;
+      setResult(await exportJobCopy(jobId, request.target_dir, preview.token));
+      setConflict(null);
+      void persistExportSettings({ strategies: request.strategies });
+    } catch (err) {
+      setStale(err instanceof ApiError && err.status === 409);
+      setError(errorMessage(err));
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function refreshConflict() {
+    if (!conflict) return;
+    setExporting(true);
+    setError(null);
+    try {
+      await compareConflict(conflict.request);
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function cancelConflict() {
+    returnFocus.current = true;
+    setConflict(null);
+    setError(null);
+  }
+
+  async function saveExportSettings(settingsToSave: Partial<Settings>) {
+    const updated = await updateSettings(settingsToSave);
+    onSettingsChange?.(updated);
+  }
+
+  /** Remembers the export choices after the file has already been saved. */
+  async function persistExportSettings(settingsToSave: Partial<Settings>) {
+    try {
+      await saveExportSettings(settingsToSave);
+    } catch {
+      // The export succeeded even if remembering the choices failed.
+    }
+  }
+
+  if (conflict) {
+    return (
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+        {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
+        <ExportConflict
+          preview={conflict.preview}
+          busy={exporting}
+          stale={stale}
+          onCancel={cancelConflict}
+          onRefresh={() => void refreshConflict()}
+          onSave={() => void handleCopy()}
+        />
+      </div>
+    );
   }
 
   // ── Success state ────────────────────────────────────────────────────────
@@ -190,6 +276,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
           type="text"
           placeholder="/Users/you/Documents/Notes"
           value={vaultPath}
+          disabled={exporting}
           onChange={(e) => setVaultPath(e.target.value)}
           spellCheck={false}
           autoComplete="off"
@@ -202,7 +289,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
             type="button"
             className="btn-ghost text-2xs py-0.5 px-2 gap-1 shrink-0"
             onClick={detectVaults}
-            disabled={detectingVaults}
+            disabled={detectingVaults || exporting}
             aria-label="Detect Obsidian vaults"
           >
             {detectingVaults ? (
@@ -214,7 +301,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
         </div>
 
         {/* Suggestion chips — only shown when suggestions exist */}
-        {vaultSuggestions.length > 0 && (
+        {!exporting && vaultSuggestions.length > 0 && (
           <SuggestionChips
             suggestions={vaultSuggestions}
             selected={vaultPath}
@@ -238,6 +325,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
           type="text"
           placeholder="inbox"
           value={targetDir}
+          disabled={exporting}
           onChange={(e) => setTargetDir(e.target.value)}
           spellCheck={false}
           autoComplete="off"
@@ -276,6 +364,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
           ← Back
         </button>
         <button
+          ref={exportButton}
           className="btn-primary flex-1"
           onClick={handleExport}
           disabled={exporting || !vaultPath.trim()}
@@ -292,6 +381,10 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
       </div>
     </div>
   );
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "Export failed.";
 }
 
 // ── Sub-components ────────────────────────────────────────────────────────────
