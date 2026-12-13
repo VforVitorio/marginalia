@@ -15,6 +15,7 @@ class SettingsUpdate(BaseModel):
     scan_folder: str | None = None
     active_provider: str | None = None
     active_model: str | None = None
+    active_provider_account_id: str | None = None
     strategies: list[str] | None = None
 
 
@@ -64,6 +65,7 @@ class SelectProvider(BaseModel):
 
     provider_id: str
     model: str | None = None
+    account_id: str | None = None
 
 
 class PullBody(BaseModel):
@@ -115,6 +117,9 @@ class JobOut(BaseModel):
     name: str
     status: JobStatus
     pages: list[JobPageOut]
+    provider_id: str | None = None
+    model: str | None = None
+    account_id: str | None = None
 
 
 class PageEdit(BaseModel):

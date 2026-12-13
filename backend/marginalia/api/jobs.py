@@ -14,7 +14,7 @@ from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from marginalia.api.deps import get_active_engine, get_store
+from marginalia.api.deps import get_store
 from marginalia.api.schemas import (
     CreateJobOut,
     ExportBody,
@@ -38,9 +38,10 @@ from marginalia.export.service import (
 )
 from marginalia.ingest.pdf import Notebook, load_notebook, render_pdf
 from marginalia.ingest.scan import scan_pdfs
-from marginalia.jobs.runner import stop_runner, tail_job
-from marginalia.jobs.store import JOB_ID_PATTERN, JobRecord, JobStore, PageEditConflictError
-from marginalia.ocr.engine import OCREngine
+from marginalia.jobs.runner import get_runner, stop_runner, tail_job
+from marginalia.jobs.store import JOB_ID_PATTERN, JobRecord, JobResumeConflictError, JobStore, PageEditConflictError
+from marginalia.ocr.engine import OCRSelection, has_ocr_model
+from marginalia.ocr.registry import ProviderSelectionError, engine_for_selection, selected_binding
 from marginalia.structure.mapper import NoteSource
 
 router = APIRouter()
@@ -72,15 +73,19 @@ async def create_job(
     store: JobStore = Depends(get_store),
 ) -> CreateJobOut:
     """Create a job from an uploaded PDF (``file``) or a scanned one (``rel_path``)."""
+    try:
+        binding = await run_in_threadpool(selected_binding)
+    except ProviderSelectionError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
     notebook = await _notebook_from_request(file, rel_path)
     # BE-05: store.create writes every page PNG + job.json; off the loop so it can't stall live SSE streams.
-    record = await run_in_threadpool(store.create, notebook)
+    record = await run_in_threadpool(store.create, notebook, binding)
     return CreateJobOut(job_id=record.job_id, name=record.name, pages=len(record.pages))
 
 
 @router.get("/jobs/{job_id}")
 def get_job(job_id: str, store: JobStore = Depends(get_store)) -> JobOut:
-    record = _load_or_404(store, job_id)
+    record = _load_or_404(store, job_id, for_review=True)
     return _job_out(record)
 
 
@@ -97,11 +102,10 @@ def get_page_image(job_id: str, index: int, store: JobStore = Depends(get_store)
 async def stream_job(
     job_id: str,
     store: JobStore = Depends(get_store),
-    engine: OCREngine = Depends(get_active_engine),
 ) -> StreamingResponse:
     """Send current page state and subscribe to the shared OCR runner."""
     _load_or_404(store, job_id)  # 404 for a missing/invalid job id before opening the stream
-    return StreamingResponse(sse_stream(tail_job(store, engine, job_id)), media_type="text/event-stream")
+    return StreamingResponse(sse_stream(tail_job(store, None, job_id)), media_type="text/event-stream")
 
 
 @router.post("/jobs/{job_id}/stop")
@@ -113,12 +117,35 @@ async def stop_job(job_id: str, store: JobStore = Depends(get_store)) -> JobOut:
 
 
 @router.post("/jobs/{job_id}/resume")
-async def resume_job(job_id: str, store: JobStore = Depends(get_store)) -> JobOut:
+async def resume_job(job_id: str, binding: OCRSelection | None = None, store: JobStore = Depends(get_store)) -> JobOut:
     """Allow the stream to start OCR again for a stopped or failed job."""
-    record = _load_or_404(store, job_id)
-    if record.status in ("stopped", "error"):
-        record = store.set_status(job_id, "pending")
-    return _job_out(record)
+    record = _load_or_404(store, job_id, for_review=True)
+    if record.status == "done":
+        if binding is not None:
+            raise HTTPException(status_code=409, detail="This OCR job is already complete.")
+        return _job_out(record)
+    _require_idle_job(record)
+    selection = binding or record.binding
+    if selection is None:
+        raise HTTPException(status_code=409, detail="Choose a provider and model before resuming this job.")
+    try:
+        await run_in_threadpool(_validate_resume_selection, selection, check_model=binding is not None)
+        _require_idle_job(record)
+        resumed = store.resume(record, binding)
+    except (JobResumeConflictError, ProviderSelectionError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    return _job_out(resumed)
+
+
+def _require_idle_job(record: JobRecord) -> None:
+    if record.status == "running" or get_runner(record.job_id) is not None:
+        raise HTTPException(status_code=409, detail="Stop OCR before changing or resuming this job.")
+
+
+def _validate_resume_selection(selection: OCRSelection, *, check_model: bool) -> None:
+    engine = engine_for_selection(selection.provider_id, selection.model, account_id=selection.account_id)
+    if check_model and not has_ocr_model(selection.provider_id, selection.model, engine.models()):
+        raise ProviderSelectionError("This OCR model is unavailable. Check the provider or select another model.")
 
 
 @router.put("/jobs/{job_id}/pages/{index}")
@@ -250,7 +277,15 @@ def _note_source(record: JobRecord, target_dir: str = "") -> NoteSource:
 
 def _job_out(record: JobRecord) -> JobOut:
     pages = [_page_out(record.job_id, page.index, page.markdown, page.done) for page in record.pages]
-    return JobOut(job_id=record.job_id, name=record.name, status=record.status, pages=pages)
+    return JobOut(
+        job_id=record.job_id,
+        name=record.name,
+        status=record.status,
+        pages=pages,
+        provider_id=record.provider_id,
+        model=record.model,
+        account_id=record.account_id,
+    )
 
 
 def _page_out(job_id: str, index: int, markdown: str, done: bool) -> JobPageOut:
@@ -262,8 +297,8 @@ def _page_out(job_id: str, index: int, markdown: str, done: bool) -> JobPageOut:
     )
 
 
-def _load_or_404(store: JobStore, job_id: str) -> JobRecord:
+def _load_or_404(store: JobStore, job_id: str, *, for_review: bool = False) -> JobRecord:
     try:
-        return store.load(job_id)
+        return store.prepare_review(job_id) if for_review else store.load(job_id)
     except (FileNotFoundError, ValueError):  # missing job, or an invalid (path-traversal) job id
         raise HTTPException(status_code=404, detail="Job not found.") from None

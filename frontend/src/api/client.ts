@@ -17,6 +17,7 @@ export interface Settings {
   scan_folder: string;
   active_provider: string | null;
   active_model: string | null;
+  active_provider_account_id: string | null;
   strategies: string[];
 }
 
@@ -85,6 +86,15 @@ export interface JobState {
   name: string;
   status: "pending" | "running" | "stopped" | "done" | "error";
   pages: PageState[];
+  provider_id: string | null;
+  model: string | null;
+  account_id: string | null;
+}
+
+export interface OcrSelection {
+  provider_id: string;
+  model: string;
+  account_id?: string | null;
 }
 
 export interface ExportResult {
@@ -94,6 +104,7 @@ export interface ExportResult {
 export interface SelectProviderRequest {
   provider_id: string;
   model?: string;
+  account_id?: string | null;
 }
 
 export interface ExportRequest {
@@ -324,8 +335,11 @@ export async function stopJob(jobId: string): Promise<JobState> {
 }
 
 /** Allow the stream to restart a stopped or failed OCR job. */
-export async function resumeJob(jobId: string): Promise<JobState> {
-  return apiFetch<JobState>(`/jobs/${jobId}/resume`, { method: "POST" });
+export async function resumeJob(jobId: string, selection?: OcrSelection): Promise<JobState> {
+  return apiFetch<JobState>(`/jobs/${jobId}/resume`, {
+    method: "POST",
+    body: selection ? JSON.stringify(selection) : undefined,
+  });
 }
 
 export async function updatePageMarkdown(

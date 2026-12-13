@@ -312,6 +312,9 @@ export default function App() {
                   jobId={activeJob.jobId}
                   jobName={activeJob.name}
                   pageCount={activeJob.pageCount}
+                  settings={settings}
+                  providers={status}
+                  selectingProvider={providerSelectPending}
                   onExport={handleGoExport}
                   onExportReadyChange={handleExportReadyChange}
                   onPendingWorkChange={handlePendingWorkChange}

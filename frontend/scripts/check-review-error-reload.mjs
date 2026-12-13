@@ -33,6 +33,9 @@ try {
         job_id: job.jobId,
         name: job.name,
         status,
+        provider_id: "fixture",
+        model: "fixture-model",
+        account_id: null,
         pages: [{ index: 1, markdown, done: false, image_url: `${pageUrl}/image` }],
       },
     }),
@@ -46,7 +49,7 @@ try {
   });
   await page.route(`${jobUrl}/resume`, (route) => {
     resumeCalls += 1;
-    return route.fulfill({ json: { status: "pending" } });
+    return route.fulfill({ json: { status: "pending", provider_id: "fixture", model: "fixture-model", account_id: null } });
   });
   await page.route(`${jobUrl}/stream`, (route) => {
     streamCalls += 1;

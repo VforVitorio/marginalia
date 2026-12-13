@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-import logging
-
 from marginalia.config import ProviderConfig, Settings, load_providers, load_settings, resolve_provider_credentials
 from marginalia.ocr.anthropic import DEFAULT_CLAUDE_MODEL, AnthropicEngine
-from marginalia.ocr.engine import EngineKind, OCREngine
+from marginalia.ocr.engine import EngineKind, OCREngine, OCRSelection
 from marginalia.ocr.openai_compat import OpenAICompatEngine
 
-logger = logging.getLogger(__name__)
+
+class ProviderSelectionError(ValueError):
+    """The selected OCR provider, model, or account is unavailable."""
 
 
-def build_engine(provider: ProviderConfig, model: str | None = None) -> OCREngine:
+def build_engine(provider: ProviderConfig, model: str | None = None, *, account_id: str | None = None) -> OCREngine:
     """Create the engine for a catalogue provider."""
+    if account_id is not None:
+        raise ProviderSelectionError("This OCR provider does not support account selection.")
     chosen_model = model or provider.default_model
     if provider.id == "claude":
         return AnthropicEngine(
@@ -34,25 +36,43 @@ def build_engine(provider: ProviderConfig, model: str | None = None) -> OCREngin
     )
 
 
-def active_engine(
-    settings: Settings | None = None,
-    providers: list[ProviderConfig] | None = None,
-) -> OCREngine:
-    """Resolve the active engine from ``settings.json`` + ``providers.toml``."""
+def selected_binding(settings: Settings | None = None) -> OCRSelection | None:
+    """Read the effective provider/model selection without consulting remote providers."""
     settings = settings or load_settings()
-    providers = providers if providers is not None else load_providers()
-    if not providers:
-        raise ValueError("No providers configured (is providers.toml missing?).")
-    chosen = _pick_provider(settings.active_provider, providers)
-    return build_engine(resolve_provider_credentials(chosen), settings.active_model)
+    providers = load_providers()
+    if settings.active_provider:
+        provider = _find_provider(settings.active_provider, providers)
+    elif providers:
+        provider = providers[0]
+    else:
+        return None
+
+    model = settings.active_model or provider.default_model
+    if not model and provider.id == "claude":
+        model = DEFAULT_CLAUDE_MODEL
+    account_id = settings.active_provider_account_id if provider.requires_account else None
+    if not model or (provider.requires_account and not account_id):
+        return None
+    return OCRSelection(provider_id=provider.id, model=model, account_id=account_id)
 
 
-def _pick_provider(active_id: str | None, providers: list[ProviderConfig]) -> ProviderConfig:
-    if active_id:
-        match = next((p for p in providers if p.id == active_id), None)
-        if match is not None:
-            return match
-        # BE-18: the saved active provider is gone from the catalogue (renamed/removed in providers.toml).
-        # Fall back to the first entry, but say so — a silent switch would OCR with the wrong provider.
-        logger.warning("Active provider %r not in the catalogue; falling back to %r.", active_id, providers[0].id)
-    return providers[0]  # ponytail: with no user selection, the first in the catalogue
+def _find_provider(provider_id: str, providers: list[ProviderConfig]) -> ProviderConfig:
+    for provider in providers:
+        if provider.id == provider_id:
+            return provider
+    raise ProviderSelectionError("The saved OCR provider is unavailable. Restore it or select another provider.")
+
+
+def engine_for_selection(provider_id: str, model: str, *, account_id: str | None = None) -> OCREngine:
+    """Open an engine for an exact job selection, without using current settings."""
+    provider = _find_provider(provider_id, load_providers())
+    if provider.requires_account and account_id is None:
+        raise ProviderSelectionError("The OCR job needs an account. Connect an account and choose it in Review.")
+    if not model.strip():
+        raise ProviderSelectionError("Choose an OCR model before continuing.")
+    try:
+        return build_engine(resolve_provider_credentials(provider), model, account_id=account_id)
+    except ProviderSelectionError:
+        raise
+    except ValueError:
+        raise ProviderSelectionError("The saved OCR provider is not configured for this model.") from None

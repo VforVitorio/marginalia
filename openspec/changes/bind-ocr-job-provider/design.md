@@ -25,8 +25,8 @@
 1. Add nullable `provider_id`, `model`, and `account_id` fields to `JobRecord`. Old JSON records load with `None`; `JobOut` exposes only these non-secret identifiers and a resolved display label where available.
 2. At `POST /jobs`, snapshot the selected provider and model from settings. If no provider has ever been selected, preserve the current first-provider default and record that exact provider. If a saved provider ID no longer exists, fail clearly instead of choosing another provider. Capture the selected account registration ID for account-based providers.
 3. Build the OCR engine from the saved job fields when a new runner is needed. A settings change does not affect a bound job. An active runner remains the source of truth when another tab reconnects, and completed jobs can load/export without reconstructing an engine.
-4. Add a binding endpoint for legacy or explicitly reconfigured jobs. It accepts a provider, model, and optional account ID, validates them, and writes the binding before OCR starts. It rejects a running job; the user stops it first. Switching a stopped or failed job is explicit and preserves all page text.
-5. For an old job with incomplete pages and no binding, the stream endpoint returns a clear conflict and does not start OCR. Review presents the current provider/account and a deliberate Continue action that calls the binding endpoint. Completed legacy jobs do not require a binding.
+4. Allow an optional provider, model, and account ID on the existing resume endpoint. It validates the explicit selection and saves it with the pending state before OCR starts. A bodyless request keeps the saved selection. An active runner blocks rebinding. Switching a stopped or failed job preserves all page text.
+5. Normalize an old job with unfinished pages and no binding to stopped when opening Review. Streaming that job does not start OCR, and a bodyless resume returns HTTP 409. Review presents the current provider/account and a deliberate Continue action that submits the selection. Completed legacy jobs do not require a binding.
 6. Keep the runner tied to the engine it started with. When that runner is still active, a reconnect subscribes to it without rebuilding from settings. When no runner exists, the provider registry resolves the saved provider exactly and fails if it is missing.
 
 ## Risks / Trade-offs
@@ -40,5 +40,5 @@
 1. Add nullable binding fields and verify old `job.json` records still load.
 2. Capture the effective provider/model/account on new job creation.
 3. Construct engines from saved bindings and prevent fallback for missing selections.
-4. Add explicit binding for legacy jobs and show the action in Review.
+4. Add explicit binding through resume and show the action in Review.
 5. Verify provider changes, reconnects, resumes, and completed legacy exports through the running app.

@@ -3,7 +3,7 @@
  */
 
 import { memo, useCallback, useLayoutEffect, useState } from "react";
-import { pageImageUrl } from "../api/client";
+import { pageImageUrl, type OcrSelection, type ProviderStatus, type Settings } from "../api/client";
 import type { StreamPage } from "../lib/sse";
 import { canEditReviewPage, canExportReview } from "../lib/reviewReducer";
 import { ErrorBanner } from "../components/ErrorBanner";
@@ -15,6 +15,9 @@ interface ReviewProps {
   jobId: string;
   jobName: string;
   pageCount: number;
+  settings: Settings | null;
+  providers: ProviderStatus[] | null;
+  selectingProvider: boolean;
   onExport: () => void;
   onExportReadyChange: (ready: boolean) => void;
   onPendingWorkChange: (pending: boolean) => void;
@@ -26,6 +29,9 @@ export function Review({
   jobId,
   jobName,
   pageCount,
+  settings,
+  providers,
+  selectingProvider,
   onExport,
   onExportReadyChange,
   onPendingWorkChange,
@@ -35,7 +41,7 @@ export function Review({
   // activePage is the 1-based page index (not an array position) — look pages up by .index.
   const [activePage, setActivePage] = useState(1);
   const {
-    pages, ocrStatus, streamReady, pendingAction, streamError, loadError, initialLoading,
+    pages, binding, ocrStatus, streamReady, pendingAction, streamError, loadError, initialLoading,
     pageSaves, editPage, retrySave, retryLoad, reconnect, dismissStreamError, stop, resume,
   } = useReviewJob(jobId);
 
@@ -69,9 +75,23 @@ export function Review({
     return () => onExportReadyChange(false);
   }, [exportReady, onExportReadyChange]);
   const progressText = `${doneCount} / ${pageCount} pages transcribed.`;
+  const selectedProvider = settings?.active_provider
+    ? providers?.find(({ id }) => id === settings.active_provider)
+    : providers?.[0];
+  const selectedModel = settings?.active_model || selectedProvider?.current_model || selectedProvider?.models[0];
+  const selection = selectedProvider?.state === "ready" && selectedModel ? {
+    provider_id: selectedProvider.id,
+    model: selectedModel,
+    account_id: settings?.active_provider_account_id ?? null,
+  } : null;
+  const paused = ocrStatus === "stopped" || ocrStatus === "error";
+  const canChooseProvider = paused && Boolean(selection && (
+    selection.provider_id !== binding?.provider_id || selection.model !== binding?.model ||
+    selection.account_id !== (binding?.account_id ?? null)
+  ));
   const statusText = {
     running: `${pendingAction === "stop" ? "Stopping OCR…" : "OCR running…"} ${progressText}`,
-    stopped: `OCR stopped. ${progressText}`,
+    stopped: binding ? `OCR stopped. ${progressText}` : `Choose an OCR provider and model to continue. ${progressText}`,
     done: `OCR complete. ${progressText}`,
     error: "OCR failed. Check the selected provider and model.",
     disconnected: "OCR disconnected. Reconnect to see current progress.",
@@ -81,6 +101,8 @@ export function Review({
     hasIncompleteText && (ocrStatus === "stopped" || ocrStatus === "error")
       ? "Restarting OCR replaces unfinished text."
       : null;
+  const providerName = (selection: OcrSelection) =>
+    providers?.find(({ id }) => id === selection.provider_id)?.display_name ?? selection.provider_id;
 
   if (initialLoading) {
     return (
@@ -117,6 +139,7 @@ export function Review({
             {savingEdits && " Saving edits…"}
             {restartNotice && ` ${restartNotice}`}
           </p>
+          {binding && <p className="text-xs text-muted mt-0.5">{providerName(binding)} · {binding.model}</p>}
         </div>
 
         {/* Progress bar */}
@@ -147,13 +170,13 @@ export function Review({
             {pendingAction === "stop" ? "Stopping…" : "Stop"}
           </button>
         )}
-        {ocrStatus === "stopped" && (
-          <button className="btn-secondary" onClick={resume} disabled={pendingWork}>
+        {ocrStatus === "stopped" && binding && (
+          <button className="btn-secondary" onClick={() => resume()} disabled={pendingWork}>
             {pendingAction === "resume" ? "Resuming…" : "Resume OCR"}
           </button>
         )}
-        {ocrStatus === "error" && (
-          <button className="btn-secondary" onClick={resume} disabled={pendingWork}>
+        {ocrStatus === "error" && binding && (
+          <button className="btn-secondary" onClick={() => resume()} disabled={pendingWork}>
             {pendingAction === "resume" ? "Retrying…" : "Retry OCR"}
           </button>
         )}
@@ -180,6 +203,15 @@ export function Review({
       {/* Errors */}
       {streamError && (
         <ErrorBanner message={`OCR error: ${streamError}`} onDismiss={dismissStreamError} />
+      )}
+      {canChooseProvider && selection && (
+        <button
+          className="btn-secondary self-start"
+          onClick={() => resume(selection)}
+          disabled={pendingWork || selectingProvider}
+        >
+          Continue with {providerName(selection)} · {selection.model}
+        </button>
       )}
       {Array.from(pageSaves, ([index, save]) => {
         if (save.type !== "error") return null;

@@ -15,7 +15,28 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Literal, Protocol, runtime_checkable
 
+from pydantic import BaseModel, ConfigDict, Field
+
 EngineKind = Literal["local", "cloud"]
+
+
+class OCRSelection(BaseModel):
+    """Public identifiers for an OCR provider, model, and optional account."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, frozen=True)
+
+    provider_id: str = Field(min_length=1, max_length=128)
+    model: str = Field(min_length=1, max_length=512)
+    account_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,128}$")
+
+
+def has_ocr_model(provider_id: str, selected: str, models: list[str]) -> bool:
+    """Check a model selection against the identifiers returned by the provider."""
+    if provider_id == "gemini":
+        # Google's OpenAI-compatible catalogue may include the resource prefix.
+        selected = selected.removeprefix("models/")
+        return any(model.removeprefix("models/") == selected for model in models)
+    return selected in models
 
 
 class OCRStreamError(RuntimeError):

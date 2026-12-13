@@ -14,7 +14,6 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.types import Receive, Scope, Send
 
-from marginalia.api.deps import get_active_engine
 from marginalia.api.main import app
 from marginalia.config import CLOUD_MODELS
 from marginalia.credentials import CredentialStoreUnavailable
@@ -29,6 +28,16 @@ class _FakeEngine:
 
     async def transcribe_page(self, image_png: bytes, prompt: str) -> AsyncIterator[str]:
         yield "transcribed"
+
+
+def _use_fake_engine(monkeypatch, engine: _FakeEngine | None = None) -> None:
+    engine = engine or _FakeEngine()
+    Path("providers.toml").write_text(
+        '[[providers]]\nid="fake"\ndisplay_name="Fake"\nkind="local"\ndefault_model="m"\n'
+        'base_url="http://127.0.0.1:1/v1"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("marginalia.ocr.registry.build_engine", lambda *_args, **_kwargs: engine)
 
 
 def _one_page_pdf() -> bytes:
@@ -57,7 +66,7 @@ def _create_stopped_lecture(client: TestClient, markdown: str) -> str:
 
 def test_full_api_flow(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)  # isolate data/ and providers.toml under tmp
-    monkeypatch.setitem(app.dependency_overrides, get_active_engine, _FakeEngine)
+    _use_fake_engine(monkeypatch)
     client = TestClient(app)
 
     assert client.get("/api/settings").json()["strategies"] == ["mirror"]
@@ -113,7 +122,7 @@ def test_scan_lists_pdfs_in_scan_folder(tmp_path, monkeypatch) -> None:
 
 def test_loose_upload_exports_under_target_dir(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setitem(app.dependency_overrides, get_active_engine, _FakeEngine)
+    _use_fake_engine(monkeypatch)
     client = TestClient(app)
     vault = str(tmp_path / "vault")
     job_id = client.post("/api/jobs", files={"file": ("memo.pdf", _one_page_pdf(), "application/pdf")}).json()["job_id"]
@@ -822,18 +831,13 @@ def test_non_pdf_upload_is_400(tmp_path, monkeypatch) -> None:
 
 def test_ocr_stream_with_fake_engine(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
-    app.dependency_overrides[get_active_engine] = lambda: _FakeEngine()
-    try:
-        client = TestClient(app)
-        job_id = client.post("/api/jobs", files={"file": ("n.pdf", _one_page_pdf(), "application/pdf")}).json()[
-            "job_id"
-        ]
-        body = client.get(f"/api/jobs/{job_id}/stream").text
-        assert "page_started" in body
-        assert "transcribed" in body
-        assert "job_done" in body
-    finally:
-        app.dependency_overrides.clear()
+    _use_fake_engine(monkeypatch)
+    client = TestClient(app)
+    job_id = client.post("/api/jobs", files={"file": ("n.pdf", _one_page_pdf(), "application/pdf")}).json()["job_id"]
+    body = client.get(f"/api/jobs/{job_id}/stream").text
+    assert "page_started" in body
+    assert "transcribed" in body
+    assert "job_done" in body
 
 
 async def test_running_export_is_rejected_and_confirmed_stop_exports_saved_prefix(tmp_path, monkeypatch) -> None:
@@ -852,7 +856,7 @@ async def test_running_export_is_rejected_and_confirmed_stop_exports_saved_prefi
 
     monkeypatch.chdir(tmp_path)
     engine = PausedEngine()
-    monkeypatch.setitem(app.dependency_overrides, get_active_engine, lambda: engine)
+    _use_fake_engine(monkeypatch, engine)
     transport = httpx.ASGITransport(app=app)
     async with (
         httpx.AsyncClient(transport=transport, base_url="http://test") as client,
@@ -933,7 +937,7 @@ async def test_failed_job_keeps_saved_correction_until_explicit_retry(tmp_path, 
 
     monkeypatch.chdir(tmp_path)
     engine = FailOnceEngine()
-    monkeypatch.setitem(app.dependency_overrides, get_active_engine, lambda: engine)
+    _use_fake_engine(monkeypatch, engine)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         created = await client.post("/api/jobs", files={"file": ("error.pdf", _one_page_pdf(), "application/pdf")})
         job_url = f"/api/jobs/{created.json()['job_id']}"
@@ -969,7 +973,7 @@ async def test_edit_started_on_incomplete_page_conflicts_if_ocr_finishes_before_
         await app(scope, receive, send)
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setitem(app.dependency_overrides, get_active_engine, _FakeEngine)
+    _use_fake_engine(monkeypatch)
     async with (
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as ocr_tab,
         httpx.AsyncClient(transport=httpx.ASGITransport(app=hold_put), base_url="http://test") as editing_tab,
@@ -1014,7 +1018,7 @@ async def test_edit_started_on_incomplete_page_conflicts_if_ocr_finishes_before_
 @pytest.mark.parametrize("completed", [True, False], ids=["completed", "stopped"])
 async def test_second_edit_from_same_snapshot_is_rejected(tmp_path, monkeypatch, completed: bool) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setitem(app.dependency_overrides, get_active_engine, _FakeEngine)
+    _use_fake_engine(monkeypatch)
     transport = httpx.ASGITransport(app=app)
     async with (
         httpx.AsyncClient(transport=transport, base_url="http://test") as first_tab,

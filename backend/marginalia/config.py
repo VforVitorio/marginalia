@@ -62,6 +62,7 @@ class ProviderConfig(BaseModel):
     api_key: str | None = Field(default=None, repr=False)
     credentials_unavailable: bool = False
     default_model: str | None = None
+    requires_account: bool = False
 
 
 # ponytail: curated list; fetch from the API if it drifts. Gemini's own ``/models`` endpoint lists
@@ -84,6 +85,7 @@ class Settings(BaseModel):
     scan_folder: str | None = None
     active_provider: str | None = None
     active_model: str | None = None
+    active_provider_account_id: str | None = None
     strategies: list[str] = Field(default_factory=lambda: ["mirror"])
 
 

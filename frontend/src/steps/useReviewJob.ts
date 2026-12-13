@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, getJob, resumeJob, stopJob, type PageState } from "../api/client";
+import { ApiError, getJob, resumeJob, stopJob, type JobState, type OcrSelection, type PageState } from "../api/client";
 import { applyPageEvent, type OcrStatus } from "../lib/reviewReducer";
 import type { SseEvent, StreamPage } from "../lib/sse";
 import { useJobStream } from "../lib/useJobStream";
@@ -9,9 +9,14 @@ function savedPages(pages: PageState[]): StreamPage[] {
   return pages.map(({ index, markdown, done }) => ({ index, markdown, done, streaming: false }));
 }
 
+function savedSelection({ provider_id, model, account_id }: JobState): OcrSelection | null {
+  return provider_id && model ? { provider_id, model, account_id } : null;
+}
+
 /** Restore a review job and keep its pages in sync with the OCR runner. */
 export function useReviewJob(jobId: string) {
   const [pages, setPages] = useState<StreamPage[]>([]);
+  const [binding, setBinding] = useState<OcrSelection | null>(null);
   const [ocrStatus, setOcrStatus] = useState<OcrStatus>("running");
   const [streamReady, setStreamReady] = useState(false);
   const [pendingAction, setPendingAction] = useState<"stop" | "resume" | null>(null);
@@ -31,6 +36,7 @@ export function useReviewJob(jobId: string) {
         if (!active) return;
         rememberPersistedPages(job.pages);
         setPages(savedPages(job.pages));
+        setBinding(savedSelection(job));
         if (job.status === "done" || job.status === "stopped" || job.status === "error") setOcrStatus(job.status);
       })
       .catch((err) => {
@@ -105,6 +111,7 @@ export function useReviewJob(jobId: string) {
         if (event.type === "job_stopped") {
           streamClosed.current = true;
           setOcrStatus("stopped");
+          if (event.message) setStreamError(event.message);
         }
       } else if (event.type === "page_started") {
         flushDeltaBufferNow();
@@ -159,6 +166,7 @@ export function useReviewJob(jobId: string) {
     setStreamError(null);
     try {
       const job = await stopJob(jobId);
+      setBinding(savedSelection(job));
       streamClosed.current = true;
       applySnapshot({ type: "job_snapshot", pages: savedPages(job.pages) });
       if (job.status === "running" || job.status === "pending") {
@@ -190,12 +198,18 @@ export function useReviewJob(jobId: string) {
     reconnect();
   };
 
-  const handleResume = async () => {
+  const handleResume = async (selection?: OcrSelection) => {
     setPendingAction("resume");
     setStreamError(null);
     try {
-      await resumeJob(jobId);
-      restartOcr();
+      const job = await resumeJob(jobId, selection);
+      setBinding(savedSelection(job));
+      if (job.status === "done") {
+        applySnapshot({ type: "job_snapshot", pages: savedPages(job.pages) });
+        setOcrStatus("done");
+      } else {
+        restartOcr();
+      }
     } catch (err) {
       setStreamError(err instanceof Error ? err.message : "Couldn't resume OCR.");
     } finally {
@@ -213,7 +227,7 @@ export function useReviewJob(jobId: string) {
   }, [jobId]);
 
   return {
-    pages, ocrStatus, streamReady, pendingAction, streamError, loadError, initialLoading,
+    pages, binding, ocrStatus, streamReady, pendingAction, streamError, loadError, initialLoading,
     pageSaves, editPage, retrySave, retryLoad, reconnect,
     dismissStreamError: () => setStreamError(null),
     stop: handleStop,

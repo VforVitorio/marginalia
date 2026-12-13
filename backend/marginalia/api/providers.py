@@ -65,8 +65,14 @@ def read_settings() -> Settings:
 
 @router.put("/settings")
 def write_settings(update: SettingsUpdate) -> Settings:
-    data = load_settings().model_dump()
-    data.update(update.model_dump(exclude_none=True))
+    current = load_settings()
+    data = current.model_dump()
+    changes = update.model_dump(exclude_none=True)
+    if update.active_provider and update.active_provider != current.active_provider:
+        data.update(active_model=None, active_provider_account_id=None)
+    data.update(changes)
+    if "active_provider_account_id" in update.model_fields_set:
+        data["active_provider_account_id"] = update.active_provider_account_id
     settings = Settings(**data)
     _save_settings(settings)
     return settings
@@ -172,11 +178,17 @@ def _probe_claude(api_key: str, model: str) -> tuple[str, list[str], str]:
 @router.post("/providers/select")
 def select_provider(body: SelectProvider) -> Settings:
     settings = load_settings()
-    if settings.active_provider != body.provider_id:
+    provider_changed = settings.active_provider != body.provider_id
+    account_changed = "account_id" in body.model_fields_set and settings.active_provider_account_id != body.account_id
+    if provider_changed or account_changed:
         settings.active_model = None
+    if provider_changed:
+        settings.active_provider_account_id = None
     settings.active_provider = body.provider_id
     if body.model:
         settings.active_model = body.model
+    if "account_id" in body.model_fields_set:
+        settings.active_provider_account_id = body.account_id
     _save_settings(settings)
     return settings
 
