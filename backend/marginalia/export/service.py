@@ -6,12 +6,15 @@ The only place in the export path that touches the filesystem and the templates 
 
 from __future__ import annotations
 
+import json
+import os
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from difflib import unified_diff
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
-from stat import S_IMODE, S_ISREG
+from stat import S_IMODE, S_ISDIR, S_ISREG
 from tempfile import NamedTemporaryFile
 from threading import Lock
 
@@ -37,10 +40,34 @@ _PRE_OPEN = re.compile(r"<pre(?=\s|>)", re.IGNORECASE)
 _TAG_TAIL = re.compile(r"""(?:[^<>"']|"[^"]*"|'[^']*')*>""")
 _PRE_CLOSE = re.compile(r"</pre\s*>", re.IGNORECASE)
 _EXPORT_LOCK = Lock()
+_PREVIEW_BYTE_LIMIT = 1024 * 1024
+_DIFF_LINE_LIMIT = 2000
 
 
 class ExportCollisionError(Exception):
     """A destination is already occupied by another file or export output."""
+
+
+@dataclass(frozen=True)
+class ExportConflictPreview:
+    """The Markdown and filename the user must review before saving a copy."""
+
+    path: str
+    copy_path: str
+    existing: str
+    generated: str
+    diff: str | None
+    token: str
+
+
+@dataclass(frozen=True)
+class _CopyPlan:
+    original: Path
+    destination: Path
+    existing: str
+    generated: str
+    token: str
+    directory_id: tuple[int, int]
 
 
 @dataclass(frozen=True)
@@ -334,3 +361,133 @@ def export_notes(sources: list[NoteSource], strategies: list[Strategy], vault_ro
         for write in writes:
             _write_note(root, write)
     return [write.dest for write in writes]
+
+
+def _directory_identity(root: Path, directory: Path) -> tuple[int, int]:
+    try:
+        # pathlib's resolve would follow directory links, so check the path as supplied.
+        info = directory.lstat()
+        if not S_ISDIR(info.st_mode):
+            raise ExportCollisionError("The copy destination must be inside ordinary folders.")
+        if directory != root:
+            path = directory
+            while path != root:
+                if path.is_symlink() or path.is_junction():
+                    raise ExportCollisionError("The copy destination must be inside ordinary folders.")
+                path = path.parent
+    except OSError:
+        raise ExportCollisionError("The copy destination folder is unavailable.") from None
+    return info.st_dev, info.st_ino
+
+
+def _read_conflicting_note(root: Path, original: Path) -> tuple[str, tuple[int, int]]:
+    try:
+        before = original.lstat()
+        if not S_ISREG(before.st_mode) or before.st_size > _PREVIEW_BYTE_LIMIT:
+            raise _collision(root, original, "is not a readable Markdown file within the preview limit")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        flags |= getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(original, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            identity = (opened.st_dev, opened.st_ino)
+            version = (opened.st_size, opened.st_mtime_ns)
+            if not S_ISREG(opened.st_mode) or (before.st_dev, before.st_ino) != identity:
+                raise _collision(root, original, "changed before it could be read")
+            data = stream.read(_PREVIEW_BYTE_LIMIT + 1)
+            after = os.fstat(stream.fileno())
+        current = original.lstat()
+        if (
+            len(data) > _PREVIEW_BYTE_LIMIT
+            or version != (after.st_size, after.st_mtime_ns)
+            or not S_ISREG(current.st_mode)
+            or identity != (current.st_dev, current.st_ino)
+            or version != (current.st_size, current.st_mtime_ns)
+        ):
+            raise _collision(root, original, "changed before it could be read")
+        return data.decode("utf-8"), identity
+    except (OSError, UnicodeDecodeError):
+        raise _collision(root, original, "cannot be read as Markdown") from None
+
+
+def _available_copy(root: Path, original: Path) -> Path:
+    # Leave space for the suffix even when the source has a long Unicode name.
+    stem = original.stem.encode("utf-8")[:230].decode("utf-8", errors="ignore")
+    for number in range(1, 1000):
+        suffix = " (copy)" if number == 1 else f" (copy {number})"
+        candidate = original.with_name(f"{stem}{suffix}.md")
+        if not _occupied(candidate):
+            return candidate
+    raise _collision(root, original, "has no available copy filename")
+
+
+def _plan_conflict_copy(root: Path, source: NoteSource) -> _CopyPlan:
+    relative = build_plan([source], [])[0].dest_path
+    if relative.is_absolute() or ".." in relative.parts or any("\\" in part or ":" in part for part in relative.parts):
+        raise ValueError(f"Note path escapes the vault: {relative}")
+    original = root.joinpath(*relative.parts)
+    directory_id = _directory_identity(root, original.parent)
+    existing, original_id = _read_conflicting_note(root, original)
+    if _directory_identity(root, original.parent) != directory_id:
+        raise _collision(root, original, "changed before it could be read")
+    if _is_unedited_transcript(existing, source):
+        raise _collision(root, original, "no longer has a transcript conflict")
+    generated = _render_content(_environment(), source)
+    if len(generated.encode("utf-8")) > _PREVIEW_BYTE_LIMIT:
+        raise _collision(root, original, "exceeds the Markdown preview limit")
+    destination = _available_copy(root, original)
+    fingerprint = json.dumps([str(original), str(destination), directory_id, original_id, existing, generated])
+    token = sha256(fingerprint.encode("utf-8")).hexdigest()
+    return _CopyPlan(original, destination, existing, generated, token, directory_id)
+
+
+def preview_export_conflict(source: NoteSource, vault_root: Path) -> ExportConflictPreview:
+    """Read the real notes and propose a filename without writing files."""
+    root = _resolve_directory(vault_root, str(vault_root))
+    with _EXPORT_LOCK:
+        plan = _plan_conflict_copy(root, source)
+    existing_lines = plan.existing.splitlines()
+    generated_lines = plan.generated.splitlines()
+    diff = None
+    if max(len(existing_lines), len(generated_lines)) <= _DIFF_LINE_LIMIT:
+        diff = "\n".join(list(unified_diff(existing_lines, generated_lines, lineterm=""))[2:])
+    return ExportConflictPreview(
+        plan.original.relative_to(root).as_posix(),
+        plan.destination.relative_to(root).as_posix(),
+        plan.existing,
+        plan.generated,
+        diff,
+        plan.token,
+    )
+
+
+def save_export_copy(source: NoteSource, vault_root: Path, preview_token: str) -> Path:
+    """Create the exact reviewed transcript at the proposed path if it is still free."""
+    root = _resolve_directory(vault_root, str(vault_root))
+    with _EXPORT_LOCK:
+        plan = _plan_conflict_copy(root, source)
+        if plan.token != preview_token or _directory_identity(root, plan.destination.parent) != plan.directory_id:
+            raise ExportCollisionError("The export changed since the comparison. Refresh it before saving a copy.")
+        try:
+            with os.fdopen(_open_copy(plan), "wb") as stream:
+                if _directory_identity(root, plan.destination.parent) != plan.directory_id:
+                    raise ExportCollisionError("The copy destination folder changed. Refresh the comparison.")
+                stream.write(plan.generated.encode("utf-8"))
+        except OSError:
+            raise _collision(root, plan.destination, "could not be saved") from None
+    return plan.destination
+
+
+def _open_copy(plan: _CopyPlan) -> int:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    if os.open not in os.supports_dir_fd:
+        return os.open(plan.destination, flags, 0o666)
+
+    directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    parent = os.open(plan.destination.parent, directory_flags)
+    try:
+        info = os.fstat(parent)
+        if (info.st_dev, info.st_ino) != plan.directory_id:
+            raise ExportCollisionError("The copy destination folder changed. Refresh the comparison.")
+        return os.open(plan.destination.name, flags, 0o666, dir_fd=parent)
+    finally:
+        os.close(parent)

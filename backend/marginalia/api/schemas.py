@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from marginalia.jobs.store import JobStatus
 from marginalia.structure.mapper import Strategy
@@ -133,6 +133,12 @@ class ExportBody(BaseModel):
     # silently dropping it, so `jobs.py` no longer needs to `cast` the request body to `Strategy`.
     strategies: list[Strategy]
     target_dir: str = ""  # destination subfolder for loose uploads (ignored for scanned notebooks)
+
+
+class ExportCopyBody(ExportBody):
+    """Confirm a previously reviewed export conflict."""
+
+    preview_token: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class ExportOut(BaseModel):

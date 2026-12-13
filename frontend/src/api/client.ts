@@ -99,6 +99,15 @@ export interface ExportRequest {
   target_dir?: string;
 }
 
+export interface ExportConflictPreview {
+  path: string;
+  copy_path: string;
+  existing: string;
+  generated: string;
+  diff: string | null;
+  token: string;
+}
+
 // ── Error class ──────────────────────────────────────────────────────────────
 
 export class ApiError extends Error {
@@ -335,6 +344,20 @@ export async function exportJob(
   return apiFetch<ExportResult>(`/jobs/${jobId}/export`, {
     method: "POST",
     body: JSON.stringify(req),
+  });
+}
+
+export function getExportConflict(jobId: string, req: ExportRequest): Promise<ExportConflictPreview> {
+  return apiFetch<ExportConflictPreview>(`/jobs/${jobId}/export/conflict`, {
+    method: "POST",
+    body: JSON.stringify(req),
+  });
+}
+
+export function exportJobCopy(jobId: string, req: ExportRequest, token: string): Promise<ExportResult> {
+  return apiFetch<ExportResult>(`/jobs/${jobId}/export/copy`, {
+    method: "POST",
+    body: JSON.stringify({ ...req, preview_token: token }),
   });
 }
 

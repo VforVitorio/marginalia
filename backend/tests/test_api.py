@@ -228,6 +228,117 @@ def test_reexport_preserves_transcript_edited_in_vault(tmp_path, monkeypatch) ->
     assert index.read_bytes() == index_bytes
 
 
+def test_preview_and_copy_preserve_original_and_index(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(app)
+    folder = tmp_path / "vault" / "Math"
+    folder.mkdir(parents=True)
+    note = folder / "lecture.md"
+    index = folder / "Math.md"
+    occupied = folder / "lecture (copy).md"
+    note.write_bytes(b"# Original\r\nMy edited note\r\n")
+    index.write_bytes(b"# My index\n")
+    occupied.write_bytes(b"# An earlier copy\n")
+    files_before = {path: path.read_bytes() for path in folder.iterdir()}
+    job_id = _create_stopped_lecture(client, "New transcript")
+    url = f"/api/jobs/{job_id}/export"
+    body = {"vault_path": str(folder.parent), "strategies": ["mirror", "wikilinks"], "target_dir": "Math"}
+    assert client.post(url, json=body).status_code == 409
+
+    response = client.post(f"{url}/conflict", json=body)
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    preview = response.json()
+    assert preview["path"] == "Math/lecture.md"
+    assert preview["copy_path"] == "Math/lecture (copy 2).md"
+    assert preview["existing"].encode("utf-8") == files_before[note]
+    assert "New transcript" in preview["generated"]
+    assert "-My edited note" in preview["diff"]
+    assert "+New transcript" in preview["diff"]
+    assert {path: path.read_bytes() for path in folder.iterdir()} == files_before
+
+    copy = folder.parent / preview["copy_path"]
+    confirmation = {**body, "preview_token": preview["token"]}
+    saved = client.post(f"{url}/copy", json=confirmation)
+    assert saved.status_code == 200
+    assert saved.json()["written"] == [str(copy)]
+    assert copy.read_bytes() == preview["generated"].encode("utf-8")
+    assert all(path.read_bytes() == data for path, data in files_before.items())
+    assert client.post(f"{url}/copy", json=confirmation).status_code == 409
+    assert set(folder.iterdir()) == {*files_before, copy}
+
+
+@pytest.mark.parametrize("changed", ["existing", "generated", "copy_path"])
+def test_copy_refuses_stale_preview(tmp_path, monkeypatch, changed) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(app)
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    note = vault / "lecture.md"
+    note.write_text("Existing note", encoding="utf-8")
+    job_id = _create_stopped_lecture(client, "Initial transcription")
+    job_url = f"/api/jobs/{job_id}"
+    body = {"vault_path": str(vault), "strategies": ["mirror"]}
+    preview = client.post(f"{job_url}/export/conflict", json=body).json()
+    if changed == "existing":
+        note.write_text("Edited after preview", encoding="utf-8")
+    elif changed == "generated":
+        edited = client.put(
+            f"{job_url}/pages/1",
+            json={"markdown": "New edit", "expected_done": False, "expected_text": "Initial transcription"},
+        )
+        assert edited.status_code == 200
+    elif changed == "copy_path":
+        (vault / preview["copy_path"]).write_text("Someone else's copy", encoding="utf-8")
+    files_before = {path: path.read_bytes() for path in vault.iterdir()}
+
+    stale = client.post(f"{job_url}/export/copy", json={**body, "preview_token": preview["token"]})
+
+    assert stale.status_code == 409
+    assert {path: path.read_bytes() for path in vault.iterdir()} == files_before
+    fresh = client.post(f"{job_url}/export/conflict", json=body)
+    assert fresh.status_code == 200
+    assert fresh.json()["token"] != preview["token"]
+
+
+def test_conflict_preview_rejects_traversal(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(app)
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "lecture.md").write_text("Existing note", encoding="utf-8")
+    job_id = _create_stopped_lecture(client, "New transcription")
+    url = f"/api/jobs/{job_id}/export/conflict"
+    response = client.post(url, json={"vault_path": str(vault), "strategies": ["mirror"], "target_dir": "../vault"})
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize("linked_folder", [False, True])
+def test_conflict_preview_refuses_linked_destination(tmp_path, monkeypatch, linked_folder) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(app)
+    vault = tmp_path / "vault"
+    real_folder = vault / "real"
+    real_folder.mkdir(parents=True)
+    original = real_folder / "lecture.md"
+    original.write_text("Original note", encoding="utf-8")
+    link = vault / ("linked" if linked_folder else "lecture.md")
+    try:
+        link.symlink_to(real_folder if linked_folder else original, target_is_directory=linked_folder)
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:
+            raise
+        pytest.skip("Creating symlinks requires an additional Windows privilege")
+    job_id = _create_stopped_lecture(client, "New transcription")
+    url = f"/api/jobs/{job_id}/export"
+    body = {"vault_path": str(vault), "strategies": ["mirror"], "target_dir": "linked" if linked_folder else ""}
+    assert client.post(f"{url}/conflict", json=body).status_code == 409
+    assert client.post(f"{url}/copy", json={**body, "preview_token": "0" * 64}).status_code == 409
+    assert original.read_text(encoding="utf-8") == "Original note"
+    assert sorted(vault.iterdir()) == sorted((real_folder, link))
+    assert list(real_folder.iterdir()) == [original]
+
+
 @pytest.mark.parametrize(
     ("blocked", "destination"),
     [("lecture.md", "Math/lecture.md"), ("Math", "Math/lecture.md"), ("Math.md", "Math/Math.md")],

@@ -12,17 +12,23 @@
  * input. If none are found the chip row is hidden.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   exportJob,
+  exportJobCopy,
+  getExportConflict,
   getVaultSuggestions,
   updateSettings,
+  type ExportConflictPreview,
+  type ExportRequest,
   type ExportResult,
   type Settings,
 } from "../api/client";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { Spinner } from "../components/Spinner";
 import { SuggestionChips } from "../components/SuggestionChips";
+import { ExportConflict } from "./ExportConflict";
 
 interface ExportProps {
   jobId: string;
@@ -45,8 +51,12 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
   const [exporting, setExporting] = useState(false);
   const [result, setResult] = useState<ExportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<{ preview: ExportConflictPreview; request: ExportRequest } | null>(null);
+  const [stale, setStale] = useState(false);
   const [vaultSuggestions, setVaultSuggestions] = useState<string[]>([]);
   const [detectingVaults, setDetectingVaults] = useState(true);
+  const exportButton = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef(false);
 
   const loadVaultSuggestions = useCallback(() => {
     return getVaultSuggestions()
@@ -62,6 +72,13 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
     void loadVaultSuggestions();
   }, [loadVaultSuggestions]);
 
+  useEffect(() => {
+    if (!conflict && returnFocus.current) {
+      exportButton.current?.focus();
+      returnFocus.current = false;
+    }
+  }, [conflict]);
+
   function detectVaults() {
     setDetectingVaults(true);
     void loadVaultSuggestions();
@@ -69,7 +86,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
 
   function toggleStrategy(name: string) {
     // mirror is always on; other strategies are toggleable.
-    if (name === "mirror") return;
+    if (name === "mirror" || exporting) return;
     setStrategies((prev) =>
       prev.includes(name) ? prev.filter((s) => s !== name) : [...prev, name],
     );
@@ -82,20 +99,68 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
     }
     setExporting(true);
     setError(null);
+    const request = {
+      vault_path: vaultPath.trim(),
+      strategies,
+      target_dir: targetDir.trim() || undefined,
+    };
     try {
-      const trimmedVaultPath = vaultPath.trim();
-      const res = await exportJob(jobId, {
-        vault_path: trimmedVaultPath,
-        strategies,
-        target_dir: targetDir.trim() || undefined,
-      });
+      const res = await exportJob(jobId, request);
       setResult(res);
-      persistExportSettings(trimmedVaultPath, strategies);
+      void persistExportSettings(request.vault_path, request.strategies);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Export failed.");
+      if (err instanceof ApiError && err.status === 409) {
+        try {
+          const preview = await getExportConflict(jobId, request);
+          setConflict({ preview, request });
+          setStale(false);
+          return;
+        } catch {
+          // Other conflicts, such as a blocked folder index, still show the original error.
+        }
+      }
+      setError(errorMessage(err));
     } finally {
       setExporting(false);
     }
+  }
+
+  async function handleCopy() {
+    if (!conflict) return;
+    setExporting(true);
+    setError(null);
+    try {
+      const { preview, request } = conflict;
+      setResult(await exportJobCopy(jobId, request, preview.token));
+      setConflict(null);
+      void persistExportSettings(request.vault_path, request.strategies);
+    } catch (err) {
+      setStale(err instanceof ApiError && err.status === 409);
+      setError(errorMessage(err));
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function refreshConflict() {
+    if (!conflict) return;
+    setExporting(true);
+    setError(null);
+    try {
+      const preview = await getExportConflict(jobId, conflict.request);
+      setConflict({ ...conflict, preview });
+      setStale(false);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function cancelConflict() {
+    returnFocus.current = true;
+    setConflict(null);
+    setError(null);
   }
 
   /**
@@ -114,6 +179,22 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
     } catch {
       // Best-effort — see docstring above.
     }
+  }
+
+  if (conflict) {
+    return (
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+        {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
+        <ExportConflict
+          preview={conflict.preview}
+          busy={exporting}
+          stale={stale}
+          onCancel={cancelConflict}
+          onRefresh={() => void refreshConflict()}
+          onSave={() => void handleCopy()}
+        />
+      </div>
+    );
   }
 
   // ── Success state ────────────────────────────────────────────────────────
@@ -190,6 +271,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
           type="text"
           placeholder="/Users/you/Obsidian/My Vault"
           value={vaultPath}
+          disabled={exporting}
           onChange={(e) => setVaultPath(e.target.value)}
           spellCheck={false}
           autoComplete="off"
@@ -202,7 +284,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
             type="button"
             className="btn-ghost text-2xs py-0.5 px-2 gap-1 shrink-0"
             onClick={detectVaults}
-            disabled={detectingVaults}
+            disabled={detectingVaults || exporting}
             aria-label="Detect Obsidian vaults"
           >
             {detectingVaults ? (
@@ -214,7 +296,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
         </div>
 
         {/* Suggestion chips — only shown when suggestions exist */}
-        {vaultSuggestions.length > 0 && (
+        {!exporting && vaultSuggestions.length > 0 && (
           <SuggestionChips
             suggestions={vaultSuggestions}
             selected={vaultPath}
@@ -238,6 +320,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
           type="text"
           placeholder="inbox"
           value={targetDir}
+          disabled={exporting}
           onChange={(e) => setTargetDir(e.target.value)}
           spellCheck={false}
           autoComplete="off"
@@ -277,6 +360,7 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
           ← Back
         </button>
         <button
+          ref={exportButton}
           className="btn-primary flex-1"
           onClick={handleExport}
           disabled={exporting || !vaultPath.trim()}
@@ -293,6 +377,10 @@ export function Export({ jobId, jobName, settings, onBack, onDone, onSettingsCha
       </div>
     </div>
   );
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "Export failed.";
 }
 
 // ── Sub-components ────────────────────────────────────────────────────────────

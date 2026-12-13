@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -15,6 +15,7 @@ from marginalia.api.deps import get_active_engine, get_store
 from marginalia.api.schemas import (
     CreateJobOut,
     ExportBody,
+    ExportCopyBody,
     ExportOut,
     JobOut,
     JobPageOut,
@@ -24,7 +25,13 @@ from marginalia.api.schemas import (
 )
 from marginalia.api.sse import sse_stream
 from marginalia.config import load_settings
-from marginalia.export.service import ExportCollisionError, export_notes
+from marginalia.export.service import (
+    ExportCollisionError,
+    ExportConflictPreview,
+    export_notes,
+    preview_export_conflict,
+    save_export_copy,
+)
 from marginalia.ingest.pdf import Notebook, load_notebook, render_pdf
 from marginalia.ingest.scan import scan_pdfs
 from marginalia.jobs.runner import stop_runner, tail_job
@@ -125,12 +132,7 @@ def edit_page(
 
 @router.post("/jobs/{job_id}/export")
 def export_job(job_id: str, body: ExportBody, store: JobStore = Depends(get_store)) -> ExportOut:
-    record = _load_or_404(store, job_id)
-    if record.status not in ("stopped", "done"):
-        raise HTTPException(status_code=409, detail="Complete or stop OCR before exporting.")
-    if record.status == "stopped" and not any(page.done or page.markdown.strip() for page in record.pages):
-        raise HTTPException(status_code=409, detail="There is no saved transcription to export.")
-    source = _note_source(record, body.target_dir)
+    source = _export_source(store, job_id, body.target_dir)
     try:
         written = export_notes([source], body.strategies, Path(body.vault_path))
     except ExportCollisionError as error:
@@ -138,6 +140,44 @@ def export_job(job_id: str, body: ExportBody, store: JobStore = Depends(get_stor
     except ValueError:
         raise HTTPException(status_code=400, detail="Export path escapes the vault.") from None
     return ExportOut(written=[str(path) for path in written])
+
+
+@router.post("/jobs/{job_id}/export/conflict")
+def export_conflict(
+    job_id: str, body: ExportBody, response: Response, store: JobStore = Depends(get_store)
+) -> ExportConflictPreview:
+    """Compare the original and the generated transcript without changing either file."""
+    source = _export_source(store, job_id, body.target_dir)
+    try:
+        preview = preview_export_conflict(source, Path(body.vault_path))
+    except ExportCollisionError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Export path escapes the vault.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return preview
+
+
+@router.post("/jobs/{job_id}/export/copy")
+def export_copy(job_id: str, body: ExportCopyBody, store: JobStore = Depends(get_store)) -> ExportOut:
+    """Create the reviewed copy without replacing an existing note."""
+    source = _export_source(store, job_id, body.target_dir)
+    try:
+        written = save_export_copy(source, Path(body.vault_path), body.preview_token)
+    except ExportCollisionError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Export path escapes the vault.") from None
+    return ExportOut(written=[str(written)])
+
+
+def _export_source(store: JobStore, job_id: str, target_dir: str) -> NoteSource:
+    record = _load_or_404(store, job_id)
+    if record.status not in ("stopped", "done"):
+        raise HTTPException(status_code=409, detail="Complete or stop OCR before exporting.")
+    if record.status == "stopped" and not any(page.done or page.markdown.strip() for page in record.pages):
+        raise HTTPException(status_code=409, detail="There is no saved transcription to export.")
+    return _note_source(record, target_dir)
 
 
 async def _notebook_from_request(file: UploadFile | None, rel_path: str | None) -> Notebook:
