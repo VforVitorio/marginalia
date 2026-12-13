@@ -10,6 +10,8 @@
 
 ### Bug Fixes
 
+* **export:** Preserve Obsidian edits. Re-export now returns a conflict when the generated note changed or an older note has no verifiable fingerprint, leaving that note untouched.
+
 * **export:** preserve transcripts edited in the vault ([46f1541](https://github.com/VforVitorio/marginalia/commit/46f1541e73c51b6f6d4a86622a005afb6331307a))
 * **export:** protect edited transcript markers and HTML examples ([b002498](https://github.com/VforVitorio/marginalia/commit/b0024983b314dff278ac602047503160ea8a7453))
 * **export:** protect notebook notes from index collisions ([4586b13](https://github.com/VforVitorio/marginalia/commit/4586b13fc0740befa6e243ac3bbf23fbee3deb5e))
@@ -30,6 +32,8 @@
 
 
 ### Performance Improvements
+
+* Measured bundle change. The cold Import screen loads 57.7% fewer JavaScript bytes (794,964 to 336,440); gzip falls 55.8% (244,002 to 107,849). Review and Export load on demand. The complete import-to-export path transfers about 0.25% more bytes (0.68% more gzip), and no end-to-end OCR time reduction was measured.
 
 * **frontend:** defer review and export screens ([f695b20](https://github.com/VforVitorio/marginalia/commit/f695b20a124e6e798646416a5459892297773239))
 * **frontend:** defer review and export screens ([bd323c2](https://github.com/VforVitorio/marginalia/commit/bd323c28ff38b150694c66db424f2384a050bb81))
