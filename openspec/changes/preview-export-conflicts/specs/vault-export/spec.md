@@ -23,6 +23,11 @@ When ordinary export conflicts with an existing readable Markdown transcript, th
 - **WHEN** a request to compare or save a copy uses a non-loopback HTTP host
 - **THEN** the app refuses the request before reading the note or writing a copy
 
+#### Scenario: The job ID is invalid
+
+- **WHEN** a request to compare or save a copy uses a job ID that is not exactly 32 lowercase hexadecimal characters
+- **THEN** the app returns HTTP 422 before reading any job data
+
 ### Requirement: Save the reviewed transcript as a separate copy
 
 The app SHALL write only the reviewed transcript to the proposed free sibling path. It SHALL refuse to write if the existing note or the generated content has changed, the proposed path is occupied, or the destination traverses a symbolic link under the selected folder. On POSIX, the copy SHALL grant at most read and write permissions to its owner. The app SHALL preserve the original bytes and any folder indexes.

@@ -21,7 +21,8 @@ from marginalia.ingest.pdf import Notebook
 
 # job_id reaches the filesystem from the URL, so it must be exactly the shape create() produces
 # (uuid4().hex). Anything else (path separators, "..", absolute paths) is rejected — path-traversal guard.
-_JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+JOB_ID_PATTERN = r"^[0-9a-f]{32}$"
+_JOB_ID_RE = re.compile(JOB_ID_PATTERN)
 JobStatus = Literal["pending", "running", "stopped", "done", "error"]
 
 # A single local process can have multiple store instances. Serialize their job record mutations.

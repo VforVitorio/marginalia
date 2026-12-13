@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import re
 from pathlib import Path, PurePosixPath
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -37,12 +39,13 @@ from marginalia.export.service import (
 from marginalia.ingest.pdf import Notebook, load_notebook, render_pdf
 from marginalia.ingest.scan import scan_pdfs
 from marginalia.jobs.runner import stop_runner, tail_job
-from marginalia.jobs.store import JobRecord, JobStore, PageEditConflictError
+from marginalia.jobs.store import JOB_ID_PATTERN, JobRecord, JobStore, PageEditConflictError
 from marginalia.ocr.engine import OCREngine
 from marginalia.structure.mapper import NoteSource
 
 router = APIRouter()
 _LOOPBACK_HOST = re.compile(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?", re.IGNORECASE)
+ExportConflictJobId = Annotated[str, PathParam(pattern=JOB_ID_PATTERN, max_length=32)]
 
 
 def _require_local_host(request: Request) -> None:
@@ -152,7 +155,7 @@ def export_job(job_id: str, body: ExportBody, store: JobStore = Depends(get_stor
 
 @router.post("/jobs/{job_id}/export/conflict", dependencies=[Depends(_require_local_host)])
 def export_conflict(
-    job_id: str, body: ExportConflictBody, response: Response, store: JobStore = Depends(get_store)
+    job_id: ExportConflictJobId, body: ExportConflictBody, response: Response, store: JobStore = Depends(get_store)
 ) -> ExportConflictPreview:
     """Compare the original and the generated transcript without changing either file."""
     source = _export_source(store, job_id, body.target_dir)
@@ -167,7 +170,7 @@ def export_conflict(
 
 
 @router.post("/jobs/{job_id}/export/copy", dependencies=[Depends(_require_local_host)])
-def export_copy(job_id: str, body: ExportCopyBody, store: JobStore = Depends(get_store)) -> ExportOut:
+def export_copy(job_id: ExportConflictJobId, body: ExportCopyBody, store: JobStore = Depends(get_store)) -> ExportOut:
     """Create the reviewed copy without replacing an existing note."""
     source = _export_source(store, job_id, body.target_dir)
     try:

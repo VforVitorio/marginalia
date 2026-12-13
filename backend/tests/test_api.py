@@ -378,6 +378,24 @@ def test_export_copy_routes_reject_nonlocal_http_hosts(tmp_path, monkeypatch, en
     assert list(vault.iterdir()) == []
 
 
+@pytest.mark.parametrize("endpoint", ["conflict", "copy"])
+@pytest.mark.parametrize("job_id", ["a" * 31, "a" * 33, "A" * 32, "a" * 31 + "-", "a" * 32 + "%0A"])
+def test_export_conflict_routes_validate_job_id_before_store_access(tmp_path, monkeypatch, endpoint, job_id) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    def unexpected_load(*args: object) -> None:
+        pytest.fail("The route attempted to load an invalid job ID.")
+
+    monkeypatch.setattr("marginalia.jobs.store.JobStore.load", unexpected_load)
+    client = TestClient(app, base_url="http://127.0.0.1")
+    response = client.post(
+        f"/api/jobs/{job_id}/export/{endpoint}",
+        json={"preview_token": "0" * 64} if endpoint == "copy" else {},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["path", "job_id"]
+
+
 @pytest.mark.parametrize("linked_folder", [False, True])
 def test_conflict_preview_refuses_linked_destination(tmp_path, monkeypatch, linked_folder) -> None:
     monkeypatch.chdir(tmp_path)
