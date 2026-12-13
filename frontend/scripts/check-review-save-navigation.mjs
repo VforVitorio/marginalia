@@ -146,7 +146,7 @@ try {
   await stepExport.click();
   await page.locator("#vault-path").fill(vault);
   const exportResponse = page.waitForResponse(`${jobUrl}/export`);
-  await page.getByRole("button", { name: "Export to Obsidian →" }).click();
+  await page.getByRole("button", { name: "Export Markdown →" }).click();
   const exported = await exportResponse;
   assert.ok(exported.ok(), await exported.text());
   await expect(page.getByRole("heading", { name: "Exported!" })).toBeVisible();

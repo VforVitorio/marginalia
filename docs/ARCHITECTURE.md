@@ -6,10 +6,13 @@ in [BACKLOG.md](../BACKLOG.md).
 
 ## 0. Summary
 
-A **local** Kindle Scribe → Obsidian pipeline. Four stages: **ingest** (PDF from a synced folder or drag &
-drop) → **OCR** (local Qwen3-VL, or cloud Claude/Gemini, streamed per page) → human **review** (image ↔
-markdown) → **export** to the vault, preserving the source folder hierarchy. Everything by buttons; the
-user never touches a terminal or edits config for daily use.
+Marginalia runs locally and turns handwritten PDFs into Markdown. The app scans a folder or accepts
+a PDF by drag and drop, streams OCR page by page, and shows each transcript beside the original page
+for review. OCR can run through a local model or a cloud provider. Export writes Markdown files to a
+chosen folder, including an Obsidian vault, and preserves relative paths for folder imports.
+
+Kindle Scribe PDF exports are tested. Other handwritten PDFs are potential inputs when the handwriting
+is visible on the rendered page. Exports from other devices remain unverified.
 
 ## 1. Data flow
 
@@ -32,9 +35,9 @@ user never touches a terminal or edits config for daily use.
                                                    │  PUT /api/jobs/{id}/pages/{n}
                                                    ▼
                                        export/service.py ──► structure/mapper.py
-                                                   │            (mirror + wikilinks)
+                                                   │            (mirror + optional wikilinks)
                                                    ▼
-                                          Obsidian vault (.md with frontmatter)
+                                          Selected folder (.md with frontmatter)
 ```
 
 A job's **live state** is its on-disk directory (`data/jobs/{id}/`): `job.json` + `page_n.png` +
@@ -53,7 +56,7 @@ class OCREngine(Protocol):
 ```
 
 The engine takes **one image and a prompt** and returns **text chunks**. It knows nothing about jobs,
-SSE, the vault, or FastAPI. That ignorance is the boundary that makes it testable and swappable.
+SSE, export destinations, or FastAPI. That ignorance is the boundary that makes it testable and swappable.
 
 **Implementations:**
 
@@ -71,15 +74,15 @@ The job runner keeps PDF rendering and persistence outside the adapters. That al
 to stream individual pages through the same job lifecycle.
 
 
-## 3. Seam 2 — `StructureMapper` (Scribe → Obsidian hierarchy)
+## 3. Seam 2 — `StructureMapper` (Markdown export paths)
 
-A pure function `(notebooks, strategies, vault_root) -> list[ExportedNote]`. Strategies are **combinable**;
-in the MVP `mirror` (always) + `wikilinks` (toggle):
+The pure `build_plan` function takes note sources and export strategies and returns plans with paths relative to
+the destination folder. The export service writes the planned files under that folder.
 
-- **`mirror`**: writes one transcript per notebook at `vault / <source relative path> / <notebook>.md`.
+- **`mirror`**: always plans one transcript per imported PDF at `<destination> / <relative folder> / <PDF stem>.md`.
   The exporter checks the source header and a SHA-256 fingerprint before replacing a transcript.
   An edited transcript or a legacy export without a fingerprint causes a conflict and stays in place.
-- **`wikilinks`**: creates an index in each non-root folder with links to its child indexes and notebooks.
+- **`wikilinks`**: is optional and creates Obsidian-style index notes in non-root folders with links to child indexes and transcripts.
   The exporter prefers `<folder>.md` and uses `<folder> (index).md` when the preferred path is occupied.
   Later exports reuse the marked index and add links to its managed block. A transcript marker keeps
   the note out of index selection even if its frontmatter changes. Markers in fenced code and HTML
@@ -87,10 +90,9 @@ in the MVP `mirror` (always) + `wikilinks` (toggle):
   Export reports a conflict before writing if a transcript destination is blocked or neither index
   path can be used.
 
-**Where the hierarchy comes from:** the **source folder tree** (the synced folder), not from inside a PDF —
-a Scribe export is a flat PDF per notebook. For a loose drag & drop there is no folder context → the user
-picks a destination folder (or the vault root) in the export dialog. The mapper works on **file paths**,
-not on PDF contents.
+A folder import gets its relative path from the PDF's location beneath the scan root. For a loose PDF,
+the upload contributes only the filename. The export can use the subfolder chosen in the export dialog
+or write at the destination root. The mapper uses these filesystem paths.
 
 **Rejected:** all 4 strategies at once (the brief forbids it in the MVP; `tags`/`dataview` stay in the
 backlog behind the same contract). One note per page (multiplies files, breaks the "one notebook = one
@@ -115,7 +117,7 @@ no scattered panels. **Rejected:** a multi-page router (the product is linear).
 ## 6. Persistence — on-disk workspace, no database
 
 Each job is `data/jobs/{id}/` with `job.json` (state, pages, paths) + `page_n.png` + `page_n.md`. The live
-settings (vault path, active provider/model, strategies) live in `data/settings.json`, written by the UI.
+settings (destination path, active provider/model, strategies) live in `data/settings.json`, written by the UI.
 
 **No DB:** the MVP is a short, single-user, local process; files survive restarts, are inspectable, and
 `job.json` is trivial. SQLite would be infrastructure for cross-job queries the MVP doesn't make.
@@ -127,7 +129,7 @@ settings (vault path, active provider/model, strategies) live in `data/settings.
 keys when the operating system credential store is unavailable. The UI saves new keys in Windows
 Credential Manager, macOS Keychain, or Linux Secret Service. Each Marginalia installation uses its own
 credential namespace. An existing UI key takes precedence over a key in `providers.toml`.
-`data/settings.json` holds the vault path, active provider and model, and export strategies. On upgrade,
+`data/settings.json` holds the export destination (`vault_path`), active provider and model, and export strategies. On upgrade,
 legacy UI keys move into the operating system store on startup. If migration is blocked, the original
 keys remain on disk and the affected provider explains how to retry the migration. The settings API
 never returns them. Unreadable or invalid settings return defaults on reads and block writes with
@@ -165,10 +167,10 @@ backend/marginalia/
 │   ├── store.py         # on-disk workspace: job.json, PNGs, MDs  (single source of state)
 │   └── service.py       # orchestrate ingest→OCR per page; emit SSE events; persist
 ├── structure/
-│   ├── mapper.py        # StructureMapper: (notebooks, strategies, vault) → ExportedNote[]
+│   ├── mapper.py        # StructureMapper: (sources, strategies) → NotePlan[]
 │   └── strategies.py    # mirror, wikilinks (combinable)
 ├── export/
-│   ├── service.py       # render with Jinja2 + write to the vault
+│   ├── service.py       # render with Jinja2 and write Markdown
 │   └── templates/note.md.j2
 └── api/
     ├── main.py          # FastAPI app; mount routers; serve frontend/dist in prod
@@ -179,11 +181,11 @@ backend/marginalia/
 ```
 
 **Boundaries (what each must NOT know):**
-- `ocr/` knows nothing about jobs, SSE, the vault, or FastAPI. Image → text.
+- `ocr/` knows nothing about jobs, SSE, export destinations, or FastAPI. Image → text.
 - `structure/` knows nothing about OCR, HTTP, or engines. Pure function.
-- `ingest/` knows nothing about OCR or the vault. PDF → images / list of paths.
+- `ingest/` knows nothing about OCR or export destinations. PDF → images / list of paths.
 - `jobs/service.py` is the **only** place wiring ingest + ocr + persistence and emitting SSE.
-- `export/` only knows `structure/` + vault writing + Jinja2.
+- `export/` only knows `structure/`, Markdown file writes, and Jinja2.
 - `api/` is thin: routers delegate, no business logic.
 - `frontend/` talks only to `/api`.
 

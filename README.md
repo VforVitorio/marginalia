@@ -41,7 +41,7 @@ Run `uv run marginalia` from the install folder to reopen the app. The default f
 
 1. **Import.** Drop a PDF into the app or scan a folder of PDFs. Kindle Scribe exports are tested. PDFs from other devices or a scanner may also work when the handwriting is visible on the rendered page. Other devices have yet to be verified on their own exports.
 2. **Transcribe and review.** Choose an OCR provider. Edit each transcription while looking at the original page. Fine handwriting and math can still need corrections.
-3. **Export.** Enter the absolute path of a destination folder in the field labeled **Obsidian vault path**. Imports from a scanned folder keep their relative folder structure. Turn on wikilinks for linked folder indexes in Obsidian.
+3. **Export.** Enter the absolute path of a destination folder in the field labeled **Destination folder**. Imports from a scanned folder keep their relative folder structure. Turn on wikilinks for linked folder indexes in Obsidian.
 
 The exported files are editable in Markdown or text editors. Callouts, math, Mermaid and wikilinks depend on the editor's renderer. Marginalia previews math with KaTeX.
 
