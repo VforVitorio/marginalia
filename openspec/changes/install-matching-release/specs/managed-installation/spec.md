@@ -22,6 +22,22 @@ The installers SHALL use the Git source and `frontend-dist.zip` from the same la
 - **THEN** the installer reports the error and exits before changing the installed source or frontend
 - **AND** it does not start the app
 
+#### Scenario: An update is interrupted during replacement
+
+- **WHEN** an installer is terminated after a release is staged and replacement begins
+- **THEN** the old frontend is unavailable while source and frontend could differ
+- **AND** the next installer invocation completes the staged release before launch
+
+#### Scenario: The app port accepts a connection before an update
+
+- **WHEN** a managed update starts and a server accepts a TCP connection on the local port used by the app
+- **THEN** the installer asks for the server to be stopped and leaves the installation in place
+
+#### Scenario: The configured Windows install path is a junction
+
+- **WHEN** the current Windows checkout is the managed installation and `MARGINALIA_DIR` points to it through a junction
+- **THEN** the PowerShell installer takes the managed update path
+
 ### Requirement: Source checkouts keep their local build
 
 The installers SHALL use local source and assets when run from a Marginalia checkout outside the configured managed install directory.

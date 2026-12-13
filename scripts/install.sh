@@ -35,51 +35,110 @@ stage_frontend() {
   fail "The frontend archive for $tag is missing the app files."
 }
 
-install_release() (
-  tag=$(latest_release_tag)
-  mkdir -p -- "$DIR"
-  cd -- "$DIR"
-  lock="$PWD/.marginalia-install.lock"
-  (set -o noclobber; : > "$lock") 2>/dev/null || fail "An installer lock exists at $lock."
-  dist="$PWD/frontend/dist"
-  stage=""
-  backup=""
-  installed=false
-  trap 'if [[ "$installed" == false && ( -e "$backup" || -L "$backup" ) ]]; then
-          printf "The previous frontend is at %s.\n" "$backup" >&2
-        else
-          if [[ -n "$stage" ]]; then rm -rf -- "$stage"; fi
-          rm -f -- "$lock"
-        fi' EXIT
-  stage=$(mktemp -d "$PWD/.marginalia-install.XXXXXX")
-  stage_frontend "$tag" "$stage"
-
-  if [[ ! -e .git ]]; then
-    git init
-    git remote add origin "$PROJECT_URL.git"
-  fi
+require_clean_source() {
+  local status tracked_data
   status=$(git status --porcelain --untracked-files=no)
   [[ -z "$status" ]] || fail "The install has tracked local changes. Save them before updating."
+  tracked_data=$(git ls-files -- providers.toml data/)
+  [[ -z "$tracked_data" ]] || fail "The install tracks local provider configuration or data. Save it before updating."
+}
+
+apply_release() {
+  local stage=$1 commit previous staged_dist dist backup
+  IFS= read -r commit < "$stage/commit"
+  [[ "$commit" =~ ^[0-9a-f]{40,64}$ ]] || fail "The pending release has an invalid commit."
+  staged_dist="$stage/bundle/dist"
+  dist="$PWD/frontend/dist"
+  backup="$stage/previous-dist"
+  previous=$(git rev-parse --verify HEAD 2>/dev/null || true)
+  require_clean_source
+  if [[ ! -d "$staged_dist" ]]; then
+    [[ "$previous" == "$commit" && -f "$dist/index.html" ]] || fail "The pending release is missing its frontend."
+    return
+  fi
+  # A server started during recovery must never see a mismatched bundle.
+  if [[ -e "$dist" || -L "$dist" ]]; then
+    [[ ! -e "$backup" && ! -L "$backup" ]] || fail "The pending release has two frontend copies."
+    mv -- "$dist" "$backup"
+  fi
+  if ! git checkout --detach --no-overwrite-ignore "$commit"; then
+    if [[ -e "$backup" || -L "$backup" ]]; then
+      if [[ "$(git rev-parse --verify HEAD 2>/dev/null || true)" == "$previous" ]]; then
+        require_clean_source
+        mv -- "$backup" "$dist"
+      fi
+    fi
+    fail "Could not check out the pending release."
+  fi
+  mv -- "$staged_dist" "$dist"
+}
+
+install_locked_release() {
+  local stage="$PWD/.marginalia-install" tag commit
+  [[ ! -L "$stage" ]] || fail "The installation staging directory is a symbolic link."
+  if [[ -f "$stage/commit" ]]; then
+    say "Recovering the interrupted installation"
+    apply_release "$stage"
+    rm -rf -- "$stage"
+    return
+  fi
+  rm -rf -- "$stage"
+  trap 'if [[ ! -f "$PWD/.marginalia-install/commit" ]]; then rm -rf -- "$PWD/.marginalia-install"; fi' EXIT
+  tag=$(latest_release_tag)
+  require_clean_source
+  mkdir -- "$stage"
+  stage_frontend "$tag" "$stage"
   say "Installing source for $tag"
   git fetch --no-tags --depth 1 "$PROJECT_URL.git" "refs/tags/$tag"
   commit=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
-
   mkdir -p frontend
-  backup="$stage/previous-dist"
-  if [[ -e "$dist" || -L "$dist" ]]; then
-    mv -- "$dist" "$backup"
-  fi
-  if mv -- "$stage/bundle/dist" "$dist"; then
-    if git checkout --detach --no-overwrite-ignore "$commit"; then
-      installed=true
-      exit 0
-    fi
-    mv -- "$dist" "$stage/bundle/dist"
-  fi
-  if [[ -e "$backup" || -L "$backup" ]]; then
-    mv -- "$backup" "$dist"
-  fi
-  fail "Could not install Marginalia $tag."
+  printf '%s\n' "$commit" > "$stage/commit.new"
+  mv -- "$stage/commit.new" "$stage/commit"
+  apply_release "$stage"
+  rm -rf -- "$stage"
+}
+
+install_release() (
+  local command
+  export PROJECT_URL
+  command=$'set -euo pipefail\n'$(declare -f say fail latest_release_tag stage_frontend require_clean_source apply_release install_locked_release)$'\ninstall_locked_release'
+  # Check the app port and hold a process-owned lock during replacement.
+  uv run --no-project -- python -c '
+import os
+import socket
+import subprocess
+import sys
+
+try:
+    with socket.create_connection(("127.0.0.1", 8000), timeout=0.5):
+        sys.exit("Stop the app on http://localhost:8000 before updating.")
+except OSError:
+    pass
+
+target, bash, command = sys.argv[1:]
+os.makedirs(target, exist_ok=True)
+if not os.path.lexists(os.path.join(target, ".git")):
+    subprocess.check_call(["git", "init"], cwd=target)
+    origin = os.environ["PROJECT_URL"] + ".git"
+    subprocess.check_call(["git", "remote", "add", "origin", origin], cwd=target)
+git_dir = subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=target, text=True).strip()
+try:
+    lock = open(os.path.join(git_dir, "marginalia-install"), "a+b")
+except OSError:
+    sys.exit("Another installer holds the installation lock.")
+with lock:
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit("Another installer holds the installation lock.")
+    sys.exit(int(subprocess.call([bash, "-c", command], cwd=target) != 0))
+' "$DIR" "$BASH" "$command"
+  [[ ! -e "$DIR/.marginalia-install/commit" ]] || fail "Rerun the installer to recover the interrupted release."
 )
 
 # 1. uv (also brings a managed Python via `uv sync`)

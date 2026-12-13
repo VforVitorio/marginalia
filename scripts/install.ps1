@@ -49,52 +49,113 @@ function Save-ReleaseFrontend($tag, $stage) {
   }
 }
 
-function Install-Release($targetDir) {
-  $tag = Get-LatestReleaseTag
-  New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
-  $lock = Join-Path $targetDir ".marginalia-install.lock"
-  $lockFile = [IO.File]::Open($lock, [IO.FileMode]::CreateNew)
-  $lockFile.Dispose()
-  $stage = Join-Path $targetDir (".marginalia-install." + [guid]::NewGuid())
+function Assert-CleanSource($targetDir) {
+  $status = Invoke-CheckedNative git @("-C", $targetDir, "status", "--porcelain", "--untracked-files=no")
+  if ($status) { throw "The install has tracked local changes. Save them before updating." }
+  $trackedData = Invoke-CheckedNative git @("-C", $targetDir, "ls-files", "--", "providers.toml", "data/")
+  if ($trackedData) { throw "The install tracks local provider configuration or data. Save it before updating." }
+}
+
+function Apply-Release($targetDir, $stage) {
+  $commit = [IO.File]::ReadAllText((Join-Path $stage "commit")).Trim()
+  if ($commit -cnotmatch '^[0-9a-f]{40,64}$') { throw "The pending release has an invalid commit." }
+  $dist = Join-Path $targetDir "frontend\dist"
+  $stagedDist = Join-Path $stage "bundle\dist"
   $backup = Join-Path $stage "previous-dist"
-  $installed = $false
+  $previous = git -C $targetDir rev-parse --verify --quiet HEAD
+  Assert-CleanSource $targetDir
+  if (-not (Test-Path -LiteralPath $stagedDist -PathType Container)) {
+    if ($previous -ne $commit -or -not (Test-Path -LiteralPath "$dist\index.html" -PathType Leaf)) {
+      throw "The pending release is missing its frontend."
+    }
+    return
+  }
+  # A server started during recovery must never see a mismatched bundle.
+  if (Test-Path -LiteralPath $dist) {
+    if (Test-Path -LiteralPath $backup) { throw "The pending release has two frontend copies." }
+    if ((Get-Item -LiteralPath $dist -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      throw "The installed frontend is a symbolic link or junction."
+    }
+    Move-Item -LiteralPath $dist -Destination $backup
+  }
   try {
+    Invoke-CheckedNative git @("-C", $targetDir, "checkout", "--detach", "--no-overwrite-ignore", $commit)
+  } catch {
+    if ((Test-Path -LiteralPath $backup) -and (git -C $targetDir rev-parse --verify --quiet HEAD) -eq $previous) {
+      Assert-CleanSource $targetDir
+      Move-Item -LiteralPath $backup -Destination $dist
+    }
+    throw
+  }
+  Move-Item -LiteralPath $stagedDist -Destination $dist
+}
+
+function Test-AppPort {
+  $socket = [Net.Sockets.TcpClient]::new()
+  try {
+    $connection = $socket.BeginConnect([Net.IPAddress]::Loopback, 8000, $null, $null)
+    if (-not $connection.AsyncWaitHandle.WaitOne(500)) { return $false }
+    $socket.EndConnect($connection)
+    return $true
+  } catch [Net.Sockets.SocketException] {
+    return $false
+  } finally {
+    $socket.Dispose()
+  }
+}
+
+function Install-Release($targetDir) {
+  if (Test-AppPort) { throw "Stop the app on http://localhost:8000 before updating." }
+  New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+  if (-not (Test-Path -LiteralPath "$targetDir\.git")) {
+    Invoke-CheckedNative git @("init", $targetDir)
+    Invoke-CheckedNative git @("-C", $targetDir, "remote", "add", "origin", "$projectUrl.git")
+  }
+  $gitDir = Invoke-CheckedNative git @("-C", $targetDir, "rev-parse", "--absolute-git-dir")
+  $lock = Join-Path $gitDir "marginalia-install"
+  try {
+    $lockFile = [IO.File]::Open($lock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+  } catch {
+    throw "Another installer holds the installation lock."
+  }
+  $stage = Join-Path $targetDir ".marginalia-install"
+  $journal = Join-Path $stage "commit"
+  $stageIsLink = $false
+  try {
+    $stagingDirectory = Get-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
+    $stageIsLink = $null -ne $stagingDirectory -and ($stagingDirectory.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    if ($stageIsLink) {
+      throw "The installation staging directory is a symbolic link or junction."
+    }
+    if (Test-Path -LiteralPath $journal -PathType Leaf) {
+      Say "Recovering the interrupted installation"
+      Apply-Release $targetDir $stage
+      Remove-Item -LiteralPath $stage -Recurse -Force
+      return
+    }
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    $tag = Get-LatestReleaseTag
+    Assert-CleanSource $targetDir
     New-Item -ItemType Directory -Path $stage | Out-Null
     Save-ReleaseFrontend $tag $stage
-
-    if (-not (Test-Path -LiteralPath "$targetDir\.git")) {
-      Invoke-CheckedNative git @("init", $targetDir)
-      Invoke-CheckedNative git @("-C", $targetDir, "remote", "add", "origin", "$projectUrl.git")
-    }
-    $status = Invoke-CheckedNative git @("-C", $targetDir, "status", "--porcelain", "--untracked-files=no")
-    if ($status) { throw "The install has tracked local changes. Save them before updating." }
     Say "Installing source for $tag"
     Invoke-CheckedNative git @(
       "-C", $targetDir, "fetch", "--no-tags", "--depth", "1", "$projectUrl.git", "refs/tags/$tag"
     )
     $commit = Invoke-CheckedNative git @("-C", $targetDir, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
-
     New-Item -ItemType Directory -Force -Path "$targetDir\frontend" | Out-Null
-    $dist = Join-Path $targetDir "frontend\dist"
-    if (Test-Path -LiteralPath $dist) { Move-Item -LiteralPath $dist -Destination $backup }
-    $stagedDist = Join-Path $stage "bundle\dist"
-    $published = $false
-    try {
-      Move-Item -LiteralPath $stagedDist -Destination $dist
-      $published = $true
-      Invoke-CheckedNative git @("-C", $targetDir, "checkout", "--detach", "--no-overwrite-ignore", $commit)
-      $installed = $true
-    } catch {
-      if ($published) { Move-Item -LiteralPath $dist -Destination $stagedDist }
-      if (Test-Path -LiteralPath $backup) { Move-Item -LiteralPath $backup -Destination $dist }
-      throw
-    }
+    $newJournal = Join-Path $stage "commit.new"
+    [IO.File]::WriteAllText($newJournal, $commit + "`n")
+    Move-Item -LiteralPath $newJournal -Destination $journal
+    Apply-Release $targetDir $stage
+    Remove-Item -LiteralPath $stage -Recurse -Force
   } finally {
-    if (-not $installed -and (Test-Path -LiteralPath $backup)) {
-      Write-Warning "The previous frontend is at $backup."
-    } else {
-      if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-      Remove-Item -LiteralPath $lock
+    try {
+      if (-not $stageIsLink -and (Test-Path -LiteralPath $stage) -and -not (Test-Path -LiteralPath $journal)) {
+        Remove-Item -LiteralPath $stage -Recurse -Force
+      }
+    } finally {
+      $lockFile.Dispose()
     }
   }
 }
@@ -109,6 +170,11 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 # 2. Reuse a developer checkout or install a published release.
 $currentDir = (Get-Location).Path
 $isManagedDir = $currentDir.TrimEnd([char[]]'\/') -eq $dir.TrimEnd([char[]]'\/')
+if (-not $isManagedDir -and (Test-Path -LiteralPath .git) -and (Test-Path -LiteralPath "$dir\.git")) {
+  $localGitDir = Invoke-CheckedNative git @("rev-parse", "--absolute-git-dir")
+  $managedGitDir = Invoke-CheckedNative git @("-C", $dir, "rev-parse", "--absolute-git-dir")
+  $isManagedDir = $localGitDir -eq $managedGitDir
+}
 if (-not $isManagedDir -and (Test-Path pyproject.toml) -and
     (Select-String -Quiet -Path pyproject.toml -Pattern 'name = "marginalia"')) {
   $dir = $currentDir
