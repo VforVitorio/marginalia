@@ -185,6 +185,9 @@ def _probe_claude(api_key: str, model: str) -> tuple[str, list[str], str]:
 @router.post("/providers/select")
 def select_provider(body: SelectProvider) -> Settings:
     settings = load_settings()
+    model = body.model.strip() if body.model is not None else None
+    if body.model is not None and not model:
+        raise HTTPException(status_code=422, detail="Choose a non-empty OCR model.")
     provider_changed = settings.active_provider != body.provider_id
     account_changed = "account_id" in body.model_fields_set and settings.active_provider_account_id != body.account_id
     if provider_changed or account_changed:
@@ -192,8 +195,8 @@ def select_provider(body: SelectProvider) -> Settings:
     if provider_changed:
         settings.active_provider_account_id = None
     settings.active_provider = body.provider_id
-    if body.model:
-        settings.active_model = body.model
+    if model is not None:
+        settings.active_model = model
     if "account_id" in body.model_fields_set:
         settings.active_provider_account_id = body.account_id
     _save_settings(settings)

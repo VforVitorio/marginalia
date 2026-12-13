@@ -8,7 +8,7 @@
 ## 2. Resolve engines from job records
 
 - [x] 2.1 Build reconnects and resumes from the job binding; verify changing global provider or account settings does not change an existing job's engine.
-- [x] 2.2 Reject missing saved providers and accounts without falling back; verify the job remains incomplete and its page text is unchanged.
+- [x] 2.2 Reject missing saved providers and accounts without falling back; verify the job remains incomplete, page text is unchanged, and whitespace-only model selections return HTTP 422 without changing settings.
 - [x] 2.3 Reconnect to an already-running job without rebuilding an engine from current settings; verify subscribers receive the existing runner's stream.
 
 ## 3. Bind legacy jobs explicitly

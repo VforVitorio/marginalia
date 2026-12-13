@@ -37,6 +37,11 @@ When an OCR job is created, the application SHALL save the provider and model di
 - **WHEN** the request specifies a provider but the model is blank or the submitted selection is invalid
 - **THEN** the API returns an actionable client error and does not start OCR
 
+#### Scenario: Select a model containing only whitespace
+
+- **WHEN** the user submits a provider selection whose model is empty after trimming
+- **THEN** the API returns HTTP 422 and does not change the saved provider selection
+
 ### Requirement: Resume an OCR job with its saved binding
 
 The application SHALL build reconnects, retries, and resumed OCR runs using the job's saved provider, model, and account registration. If any saved part is unavailable, the application SHALL keep unfinished pages incomplete and SHALL NOT fall back to another provider or account.

@@ -106,6 +106,19 @@ def test_unknown_job_is_404(tmp_path, monkeypatch) -> None:
     assert client.get("/api/jobs/does-not-exist").status_code == 404
 
 
+def test_select_provider_rejects_blank_model(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    _use_fake_engine(monkeypatch)
+    client = TestClient(app)
+
+    response = client.post("/api/providers/select", json={"provider_id": "fake", "model": "   "})
+
+    assert response.status_code == 422
+    settings = client.get("/api/settings").json()
+    assert settings["active_provider"] is None
+    assert settings["active_model"] is None
+
+
 def test_scan_lists_pdfs_in_scan_folder(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     client = TestClient(app)
