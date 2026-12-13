@@ -364,8 +364,11 @@ def export_notes(sources: list[NoteSource], strategies: list[Strategy], vault_ro
 
 
 def _directory_identity(root: Path, directory: Path) -> tuple[int, int]:
+    if not directory.is_relative_to(root):
+        raise ValueError("Copy destination escapes the vault.")
+    if _resolve_directory(directory, str(directory.relative_to(root))) != directory:
+        raise ExportCollisionError("The copy destination must be inside ordinary folders.")
     try:
-        # pathlib's resolve would follow directory links, so check the path as supplied.
         info = directory.lstat()
         if not S_ISDIR(info.st_mode):
             raise ExportCollisionError("The copy destination must be inside ordinary folders.")
@@ -425,7 +428,9 @@ def _plan_conflict_copy(root: Path, source: NoteSource) -> _CopyPlan:
     relative = build_plan([source], [])[0].dest_path
     if relative.is_absolute() or ".." in relative.parts or any("\\" in part or ":" in part for part in relative.parts):
         raise ValueError(f"Note path escapes the vault: {relative}")
-    original = root.joinpath(*relative.parts)
+    original = _destination(root, relative)
+    if original != root.joinpath(*relative.parts):
+        raise ExportCollisionError("The copy destination must be inside ordinary folders.")
     directory_id = _directory_identity(root, original.parent)
     existing, original_id = _read_conflicting_note(root, original)
     if _directory_identity(root, original.parent) != directory_id:
@@ -481,7 +486,7 @@ def save_export_copy(source: NoteSource, vault_root: Path, preview_token: str) -
 def _open_copy(plan: _CopyPlan) -> int:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     if os.open not in os.supports_dir_fd:
-        return os.open(plan.destination, flags, 0o666)
+        return os.open(plan.destination, flags, 0o600)
 
     directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     parent = os.open(plan.destination.parent, directory_flags)
@@ -489,6 +494,6 @@ def _open_copy(plan: _CopyPlan) -> int:
         info = os.fstat(parent)
         if (info.st_dev, info.st_ino) != plan.directory_id:
             raise ExportCollisionError("The copy destination folder changed. Refresh the comparison.")
-        return os.open(plan.destination.name, flags, 0o666, dir_fd=parent)
+        return os.open(plan.destination.name, flags, 0o600, dir_fd=parent)
     finally:
         os.close(parent)

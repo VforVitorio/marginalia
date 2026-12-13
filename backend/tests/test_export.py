@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from stat import S_IMODE
 
 import pytest
 
-from marginalia.export.service import ExportCollisionError, export_notes
+from marginalia.export.service import ExportCollisionError, export_notes, preview_export_conflict, save_export_copy
 from marginalia.structure.mapper import NoteSource
 
 
@@ -44,6 +46,29 @@ def test_export_mirror_only_skips_index(tmp_path) -> None:
     sources = [NoteSource(name="a", source_rel_dir="", pages_markdown=["x"])]
     written = export_notes(sources, ["mirror"], vault)
     assert written == [vault / "a.md"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes are not enforced on Windows")
+@pytest.mark.parametrize("use_dir_fd", [False, True])
+def test_export_copy_is_readable_and_writable_only_by_owner(tmp_path, monkeypatch, use_dir_fd: bool) -> None:
+    if not use_dir_fd:
+        monkeypatch.setattr(os, "supports_dir_fd", set())
+    elif os.open not in os.supports_dir_fd:
+        pytest.skip("This OS does not support a directory descriptor for opening files")
+    original = tmp_path / "lecture.md"
+    original.write_bytes(b"# Original\n")
+    source = NoteSource(name="lecture", source_rel_dir="", pages_markdown=["New transcript"])
+    preview = preview_export_conflict(source, tmp_path)
+
+    previous_umask = os.umask(0)
+    try:
+        copy = save_export_copy(source, tmp_path, preview.token)
+    finally:
+        os.umask(previous_umask)
+
+    assert S_IMODE(copy.stat().st_mode) == 0o600
+    assert copy.read_bytes() == preview.generated.encode("utf-8")
+    assert original.read_bytes() == b"# Original\n"
 
 
 def test_wikilinks_index_merges_across_exports(tmp_path) -> None:

@@ -20,7 +20,7 @@ When ordinary export conflicts with an existing readable Markdown transcript, th
 
 ### Requirement: Save the reviewed transcript as a separate copy
 
-The app SHALL write only the reviewed transcript to the proposed free sibling path. It SHALL refuse to write if the existing note or the generated content has changed, the proposed path is occupied, or the destination traverses a symbolic link under the selected folder. It SHALL preserve the original bytes and any folder indexes.
+The app SHALL write only the reviewed transcript to the proposed free sibling path. It SHALL refuse to write if the existing note or the generated content has changed, the proposed path is occupied, or the destination traverses a symbolic link under the selected folder. On POSIX, the copy SHALL grant at most read and write permissions to its owner. The app SHALL preserve the original bytes and any folder indexes.
 
 #### Scenario: The user confirms a current comparison
 

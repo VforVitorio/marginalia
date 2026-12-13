@@ -301,16 +301,19 @@ def test_copy_refuses_stale_preview(tmp_path, monkeypatch, changed) -> None:
     assert fresh.json()["token"] != preview["token"]
 
 
-def test_conflict_preview_rejects_traversal(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("target_dir", ["../vault", "../other", "nested\\other", "C:notes"])
+def test_export_conflict_routes_reject_invalid_subfolders(tmp_path, monkeypatch, target_dir: str) -> None:
     monkeypatch.chdir(tmp_path)
     client = TestClient(app, base_url="http://127.0.0.1")
     vault = tmp_path / "vault"
     vault.mkdir()
     (vault / "lecture.md").write_text("Existing note", encoding="utf-8")
     job_id = _create_stopped_lecture(client, "New transcription")
-    url = f"/api/jobs/{job_id}/export/conflict"
-    response = client.post(url, json={"vault_path": str(vault), "strategies": ["mirror"], "target_dir": "../vault"})
-    assert response.status_code == 400
+    url = f"/api/jobs/{job_id}/export"
+    body = {"vault_path": str(vault), "strategies": ["mirror"], "target_dir": target_dir}
+    assert client.post(f"{url}/conflict", json=body).status_code == 400
+    assert client.post(f"{url}/copy", json={**body, "preview_token": "0" * 64}).status_code == 400
+    assert sorted(path.name for path in vault.iterdir()) == ["lecture.md"]
 
 
 @pytest.mark.parametrize("endpoint", ["conflict", "copy"])
