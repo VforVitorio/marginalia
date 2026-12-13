@@ -1,0 +1,3 @@
+schema: spec-driven
+# This change restores repository automation without changing product requirements.
+skip_specs: true
