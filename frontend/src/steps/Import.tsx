@@ -19,6 +19,7 @@ import {
   getScanFolderSuggestions,
   scanFolder,
   updateSettings,
+  type OcrSelection,
   type ScannedPdf,
 } from "../api/client";
 import { ErrorBanner } from "../components/ErrorBanner";
@@ -26,10 +27,11 @@ import { Spinner } from "../components/Spinner";
 import { SuggestionChips } from "../components/SuggestionChips";
 
 interface ImportProps {
+  selection: OcrSelection | null;
   onJobCreated: (jobId: string, jobName: string, pageCount: number) => void;
 }
 
-export function Import({ onJobCreated }: ImportProps) {
+export function Import({ selection, onJobCreated }: ImportProps) {
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,7 +63,7 @@ export function Import({ onJobCreated }: ImportProps) {
     setUploading(true);
     setError(null);
     try {
-      const job = await createJobFromFile(file);
+      const job = await createJobFromFile(file, selection);
       onJobCreated(job.job_id, job.name, job.pages);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed.");
@@ -113,7 +115,7 @@ export function Import({ onJobCreated }: ImportProps) {
     setUploading(true);
     setError(null);
     try {
-      const job = await createJobFromScan(pdf.rel_path);
+      const job = await createJobFromScan(pdf.rel_path, selection);
       onJobCreated(job.job_id, job.name, job.pages);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not open notebook.");
@@ -183,7 +185,7 @@ export function Import({ onJobCreated }: ImportProps) {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* ── Drop zone ──────────────────────────────────────────────── */}
         <div className="flex flex-col gap-3">
-          <SectionLabel>Drop a notebook</SectionLabel>
+          <SectionLabel>Upload a PDF</SectionLabel>
           <div
             role="button"
             tabIndex={0}
@@ -224,7 +226,7 @@ export function Import({ onJobCreated }: ImportProps) {
         {/* ── Scanned folder ─────────────────────────────────────────── */}
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
-            <SectionLabel>Scribe folder</SectionLabel>
+            <SectionLabel>PDF folder</SectionLabel>
             <button
               className="btn-ghost text-xs py-1 px-2 gap-1"
               onClick={handleScan}
@@ -241,7 +243,7 @@ export function Import({ onJobCreated }: ImportProps) {
               <input
                 className="input font-mono text-xs flex-1 min-w-0"
                 type="text"
-                placeholder="e.g. /Users/you/Kindle Scribe"
+                placeholder="e.g. /Users/you/Documents/Notes"
                 value={scanFolderDraft}
                 onChange={(e) => setScanFolderDraft(e.target.value)}
                 onKeyDown={handleFolderKeyDown}
@@ -287,7 +289,7 @@ export function Import({ onJobCreated }: ImportProps) {
               <>
                 {scannedPdfs.length === 0 ? (
                   <p className="text-xs text-muted italic p-2">
-                    No PDFs found. Check the folder path above or sync your Scribe.
+                    No PDFs found. Check the folder path above.
                   </p>
                 ) : (
                   <ul className="flex flex-col gap-0.5">
@@ -313,7 +315,7 @@ export function Import({ onJobCreated }: ImportProps) {
 
             {!scanError && !scanning && scannedPdfs === null && (
               <div className="flex-1 flex items-center justify-center">
-                <p className="text-xs text-muted italic">Click Scan to list notebooks.</p>
+                <p className="text-xs text-muted italic">Click Scan to list PDFs.</p>
               </div>
             )}
           </div>
@@ -322,7 +324,7 @@ export function Import({ onJobCreated }: ImportProps) {
 
       {/* Hint */}
       <p className="text-xs text-muted text-center">
-        Export from your Kindle Scribe: Notebooks → long-press cover → Export/Share → PDF
+        Kindle Scribe example · Notebooks → long-press cover → Export/Share → PDF
       </p>
       <p className="text-2xs text-muted text-center italic">
         Transcript quality depends on the OCR model you pick (top-right).

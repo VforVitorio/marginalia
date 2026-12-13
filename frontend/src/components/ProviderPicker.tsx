@@ -5,8 +5,7 @@
  * a coloured dot + a next-step hint (start the runtime / load a model / add a
  * key / sign in). It also lets the user act on that hint without a terminal:
  *   - LM Studio: "Load a model" → starts the server headless + loads (issue #44).
- *   - Gemini: an inline API-key field (issue #38).
- *   - Claude: honest "unknown" — uses the `claude login` session (issue #11).
+ *   - Claude and Gemini: an inline field for the provider API key.
  * All shared state is lifted to App; this component fetches only the transient
  * loadable-model list on demand.
  *
@@ -16,8 +15,9 @@
  * models (`config.CLOUD_MODELS`, issue #148) — no special-casing needed here.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
+  CHATGPT_PROVIDER_ID,
   getLoadableModels,
   loadModel,
   pullModel,
@@ -26,25 +26,28 @@ import {
   type ProviderStatus,
   type PullEvent,
 } from "../api/client";
+import { ChatGPTPanel } from "./ChatGPTPanel";
 import { PanelError } from "./PanelError";
 import { Spinner } from "./Spinner";
 
 interface ProviderPickerProps {
   status: ProviderStatus[] | null;
   active: string | null;
+  activeAccountId: string | null;
   loading: boolean;
   /** True while a provider/model selection is in flight (App.handleProviderSelect). */
   selecting: boolean;
   /** Error from the last failed selection, or null. Cleared on the next attempt. */
   selectError: string | null;
   /** Resolves to whether the selection succeeded, so the popover only closes on success. */
-  onSelect: (providerId: string, model?: string) => Promise<boolean>;
+  onSelect: (providerId: string, model?: string, accountId?: string) => Promise<boolean>;
   onRefresh: () => Promise<void>;
 }
 
 export function ProviderPicker({
   status,
   active,
+  activeAccountId,
   loading,
   selecting,
   selectError,
@@ -55,6 +58,9 @@ export function ProviderPicker({
   const [refreshing, setRefreshing] = useState(false);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const activeProvider = status?.find((p) => p.id === active) ?? null;
+  const activeModel = activeProvider?.current_model
+    ? activeProvider.model_names?.[activeProvider.current_model] ?? activeProvider.current_model
+    : null;
 
   // Escape closes the popover and returns focus to the toggle (WCAG 2.1.2/2.4.3).
   useEffect(() => {
@@ -87,7 +93,7 @@ export function ProviderPicker({
   }
 
   return (
-    <div className="relative">
+    <div className="sm:relative">
       <button
         ref={toggleRef}
         className="btn-secondary flex items-center gap-2 text-sm"
@@ -98,36 +104,52 @@ export function ProviderPicker({
         disabled={loading}
       >
         <ProviderKindIcon kind={activeProvider?.kind ?? "local"} />
-        <span className="max-w-[150px] truncate font-medium text-primary">
+        <span className="max-w-[110px] truncate font-medium text-primary sm:max-w-[150px]">
           {loading
             ? "Loading…"
             : activeProvider
-              ? `${activeProvider.display_name}${activeProvider.current_model ? ` · ${activeProvider.current_model}` : ""}`
+              ? `${activeProvider.display_name}${activeModel ? ` · ${activeModel}` : ""}`
               : "Choose provider"}
         </span>
         {activeProvider && <span className={`status-dot ${dotClass(activeProvider.state)}`} />}
         <ChevronIcon open={open} />
       </button>
 
-      {open && (
-        <div
-          id="provider-panel"
-          aria-label="OCR providers"
-          aria-busy={refreshing || selecting}
-          className="absolute right-0 top-10 z-50 w-80 rounded-xl border border-default bg-surface shadow-warm-lg overflow-hidden"
-        >
-          <PanelHeader refreshing={refreshing} selecting={selecting} onRefresh={handleRefresh} />
+      {/* On mobile, use the header's right edge and the toggle's natural position in the wrapped row. */}
+      <div
+        id="provider-panel"
+        aria-label="OCR providers"
+        aria-busy={refreshing || selecting}
+        hidden={!open}
+        className="absolute right-4 z-50 mt-1 max-h-[calc(100dvh_-_6rem)] w-80 max-w-[calc(100%_-_2rem)] overflow-y-auto overscroll-contain rounded-xl border border-default bg-surface shadow-warm-lg sm:right-0 sm:top-10 sm:mt-0 sm:max-w-none"
+      >
+        <PanelHeader refreshing={refreshing} selecting={selecting} onRefresh={handleRefresh} />
 
-          {selectError && (
-            <div className="px-3 pt-2">
-              <PanelError message={selectError} />
-            </div>
-          )}
+        {selectError && (
+          <div className="px-3 pt-2">
+            <PanelError message={selectError} />
+          </div>
+        )}
 
-          {status ? (
-            <ul className={`py-1 max-h-[26rem] overflow-y-auto ${selecting ? "opacity-60" : ""}`}>
-              {status.map((provider) => (
-                <li key={provider.id}>
+        {status ? (
+          <ul className={`py-1 max-h-[26rem] overflow-y-auto ${selecting ? "opacity-60" : ""}`}>
+            {status.filter((provider) => open || provider.id === CHATGPT_PROVIDER_ID).map((provider) => (
+              <li key={provider.id}>
+                {provider.id === CHATGPT_PROVIDER_ID ? (
+                  <ChatGPTPanel
+                    provider={provider}
+                    activeAccountId={active === CHATGPT_PROVIDER_ID ? activeAccountId : null}
+                    disabled={selecting}
+                    onSelect={async (accountId, model) => {
+                      const ok = await onSelect(provider.id, model, accountId);
+                      if (ok && model) {
+                        setOpen(false);
+                        toggleRef.current?.focus();
+                      }
+                    }}
+                    onRefresh={onRefresh}
+                  />
+                ) : (
                   <ProviderRow
                     provider={provider}
                     isActive={provider.id === active}
@@ -138,24 +160,24 @@ export function ProviderPicker({
                     }}
                     onRefresh={onRefresh}
                   />
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <div className="px-4 py-6 flex flex-col items-center gap-2 text-center">
-              <p className="text-xs text-secondary">Cannot reach the backend — is it running?</p>
-              <button
-                type="button"
-                className="btn-secondary text-xs px-3 py-1.5"
-                onClick={() => void handleRefresh()}
-                disabled={refreshing}
-              >
-                {refreshing ? "Retrying…" : "Retry"}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="px-4 py-6 flex flex-col items-center gap-2 text-center">
+            <p className="text-xs text-secondary">Cannot reach the backend — is it running?</p>
+            <button
+              type="button"
+              className="btn-secondary text-xs px-3 py-1.5"
+              onClick={() => void handleRefresh()}
+              disabled={refreshing}
+            >
+              {refreshing ? "Retrying…" : "Retry"}
+            </button>
+          </div>
+        )}
+      </div>
 
       {open && (
         <div
@@ -184,9 +206,9 @@ function ProviderRow({ provider, isActive, disabled, onSelect, onRefresh }: Prov
   const [expanded, setExpanded] = useState<ExpandedPanel | null>(null);
 
   const isOllama = provider.id === "ollama";
-  const canLoad = !isOllama && (provider.state === "unreachable" || provider.state === "no_model");
+  const canLoad = provider.id === "lmstudio" && (provider.state === "unreachable" || provider.state === "no_model");
   const canPull = isOllama && (provider.state === "no_model" || provider.state === "ready");
-  const canEnterKey = provider.state === "needs_key";
+  const canEnterKey = provider.state === "needs_key" || provider.state === "invalid_key";
 
   // Any provider is selectable — picking it makes it active; the dot + Load/Pull/Add-key
   // actions tell the user what's still needed before OCR will work.
@@ -213,8 +235,8 @@ function ProviderRow({ provider, isActive, disabled, onSelect, onRefresh }: Prov
             {provider.display_name}
             {isActive && <CheckIcon />}
           </div>
-          <div className="text-xs text-muted truncate">
-            {provider.current_model ?? provider.hint ?? stateLabel(provider.state)}
+          <div className={`text-xs text-muted ${provider.state === "key_migration_pending" ? "break-words" : "truncate"}`}>
+            {(provider.state === "ready" ? provider.current_model : provider.hint) || stateLabel(provider.state)}
           </div>
         </button>
 
@@ -234,7 +256,7 @@ function ProviderRow({ provider, isActive, disabled, onSelect, onRefresh }: Prov
         )}
         {canEnterKey && (
           <RowAction
-            label="Add key"
+            label={provider.state === "invalid_key" ? "Replace key" : "Add key"}
             disabled={disabled}
             onClick={() => setExpanded((e) => (e === "key" ? null : "key"))}
           />
@@ -355,16 +377,20 @@ function LoadPanel({ providerId, onLoaded }: { providerId: string; onLoaded: (mo
 // ── Key panel (cloud: paste an API key) ──────────────────────────────────────────
 
 function KeyPanel({ providerId, onSaved }: { providerId: string; onSaved: () => Promise<void> }) {
-  const [value, setValue] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function handleSave() {
-    if (!value.trim()) return;
+  async function handleSave(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const input = inputRef.current;
+    const key = input?.value.trim();
+    if (!input || !key || saving) return;
+    input.value = "";
     setSaving(true);
     setError(null);
     try {
-      await setProviderKey(providerId, value.trim());
+      await setProviderKey(providerId, key);
       await onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save the key.");
@@ -374,27 +400,29 @@ function KeyPanel({ providerId, onSaved }: { providerId: string; onSaved: () => 
   }
 
   return (
-    <div className="px-3 pb-2.5 pt-0.5 border-t border-default bg-surface flex flex-col gap-1.5">
+    <form
+      onSubmit={handleSave}
+      className="px-3 pb-2.5 pt-0.5 border-t border-default bg-surface flex flex-col gap-1.5"
+    >
       <div className="flex items-center gap-1.5">
         <input
+          ref={inputRef}
           type="password"
           autoComplete="off"
           spellCheck={false}
           placeholder="Paste API key"
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") handleSave();
-          }}
+          aria-label="API key"
+          required
+          disabled={saving}
           className="flex-1 min-w-0 rounded-lg border border-default bg-surface-2 px-2 py-1.5 text-xs text-primary outline-none focus:border-accent"
         />
-        <button className="btn-primary text-xs py-1.5 px-3" onClick={handleSave} disabled={saving || !value.trim()}>
+        <button type="submit" className="btn-primary text-xs py-1.5 px-3" disabled={saving}>
           {saving ? "Saving…" : "Save"}
         </button>
       </div>
       {error && <PanelError message={error} />}
-      <p className="text-2xs text-muted">Stored locally in your settings, never committed.</p>
-    </div>
+      <p className="text-2xs text-muted">Saved in your operating system's credential store.</p>
+    </form>
   );
 }
 
@@ -588,19 +616,22 @@ function RowAction({ label, onClick, disabled }: { label: string; onClick: () =>
 
 function dotClass(state: ProviderState): string {
   if (state === "ready") return "status-dot-ok";
-  if (state === "unreachable") return "status-dot-err";
-  return "status-dot-warn"; // no_model | needs_key | unknown
+  if (state === "unreachable" || state === "invalid_key") return "status-dot-err";
+  return "status-dot-warn";
 }
 
 function stateLabel(state: ProviderState): string {
-  const labels: Record<ProviderState, string> = {
+  const labels: Partial<Record<ProviderState, string>> = {
     ready: "Ready",
     no_model: "No model loaded",
     unreachable: "Not reachable",
     needs_key: "Needs an API key",
+    invalid_key: "API key rejected",
+    key_store_unavailable: "Credential store unavailable",
+    key_migration_pending: "Saved key migration pending",
     unknown: "Status unknown",
   };
-  return labels[state];
+  return labels[state] ?? "Status unknown";
 }
 
 function ProviderKindIcon({ kind }: { kind: "local" | "cloud" }) {

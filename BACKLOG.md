@@ -4,7 +4,7 @@ Ideas outside the MVP. Golden rule from the brief: when in doubt about adding a 
 it here and move on. None of this is built without being asked for explicitly.
 
 ## Out of the MVP by the brief's decision
-- Multi-device support (reMarkable, Boox, Apple/Samsung Notes).
+- Device-specific import integrations for reMarkable, Boox, and Apple or Samsung Notes. PDF ingestion is generic. Exports from those devices are not verified.
 - All 4 mapping strategies at once. The MVP ships `mirror` + `wikilinks`; `tags` and `dataview` go behind
   the same `StructureMapper` contract (adding one = one more function in `structure/strategies.py`).
 - Accounts/users, login, multi-tenant.
@@ -39,7 +39,7 @@ it here and move on. None of this is built without being asked for explicitly.
   open: a true double-click packaged build (`.exe` / `.dmg` / AppImage) for total non-devs — would need a
   PyInstaller/Briefcase pipeline.
 
-## Domain feature ideas (handwriting → Obsidian workflow, noted 2026-07-07)
+## Domain feature ideas (handwriting-to-Markdown workflow, noted 2026-07-07)
 Not built — noted per the golden rule. These come from the workflow's three truths: OCR of handwriting
 has errors, sketches get lost, and the scan is the ground truth. Liked by the user; candidates for the
 future features-planning session.

@@ -13,9 +13,9 @@ from typing import Final
 
 import httpx
 
+from marginalia.chatgpt_accounts import ChatGPTError
 from marginalia.jobs.store import JobStore
-from marginalia.ocr.engine import OCREngine
-from marginalia.ocr.openai_compat import OCRStreamError
+from marginalia.ocr.engine import OCREngine, OCRStreamError, has_ocr_model
 from marginalia.ocr.prompts import HANDWRITING_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -26,7 +26,7 @@ _PREFLIGHT_UNREACHABLE_ERROR = (
 )
 
 # BE-10: ceiling on one page's transcription (from the first chunk to the last). A hung engine —
-# a wedged local runtime, an Agent SDK subprocess that never returns — would otherwise hang the job,
+# a wedged local runtime or a stalled cloud stream — would otherwise hang the job,
 # and with it the whole SSE stream, forever. 10 minutes is generous enough for a slow cold-loaded
 # model on a long page while still guaranteeing the job eventually fails instead of hanging.
 PAGE_TIMEOUT_S: Final = 600.0
@@ -73,7 +73,7 @@ async def run_ocr(
     hanging on page 1's own timeout or repeating the same failure page after page.
 
     ``page_timeout`` (BE-10) bounds one page's whole transcription — from the first chunk to the
-    last — so a hung engine (a wedged local runtime, an Agent SDK subprocess that never returns)
+    last — so a hung engine (a wedged local runtime or a stalled cloud stream)
     fails that page cleanly instead of hanging the job, and the SSE stream with it, forever. It's a
     parameter (not just the ``PAGE_TIMEOUT_S`` module constant) so tests can exercise the timeout path
     without waiting 10 minutes.
@@ -82,10 +82,16 @@ async def run_ocr(
     record = store.set_status(job_id, "running")
     try:
         has_pending_pages = any(not page.done for page in record.pages)
-        if has_pending_pages and not await asyncio.to_thread(engine.models):
-            store.set_status(job_id, "error")
-            yield {"type": "error", "message": _PREFLIGHT_UNREACHABLE_ERROR}
-            return
+        if has_pending_pages:
+            models = await asyncio.to_thread(engine.models)
+            if not models:
+                store.set_status(job_id, "error")
+                yield {"type": "error", "message": _PREFLIGHT_UNREACHABLE_ERROR}
+                return
+            if record.model is not None and not has_ocr_model(engine.info.id, record.model, models):
+                store.set_status(job_id, "error")
+                yield {"type": "error", "message": "The saved OCR model is unavailable. Restore it or choose another."}
+                return
         for page in record.pages:
             if page.done:
                 # Already transcribed in a previous run — the client restored it from disk via
@@ -103,6 +109,9 @@ async def run_ocr(
             yield {"type": "page_done", "index": page.index, "markdown": markdown}
         store.set_status(job_id, "done")
         yield {"type": "job_done"}
+    except ChatGPTError as exc:
+        store.set_status(job_id, "error")
+        yield {"type": "error", "message": str(exc)}
     except Exception as exc:  # OCR calls external engines; surface a failure instead of crashing the stream
         # Log the full exception server-side; send the client a named-if-possible message (BE-15).
         logger.exception("OCR failed for job %s", job_id)

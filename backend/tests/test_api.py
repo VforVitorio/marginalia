@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -13,10 +14,12 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.types import Receive, Scope, Send
 
-from marginalia.api.deps import get_active_engine
 from marginalia.api.main import app
 from marginalia.config import CLOUD_MODELS
+from marginalia.credentials import CredentialStoreUnavailable
 from marginalia.ocr.engine import EngineInfo
+
+_FAKE_SELECTION = {"provider_id": "fake", "model": "m"}
 
 
 class _FakeEngine:
@@ -27,6 +30,16 @@ class _FakeEngine:
 
     async def transcribe_page(self, image_png: bytes, prompt: str) -> AsyncIterator[str]:
         yield "transcribed"
+
+
+def _use_fake_engine(monkeypatch, engine: _FakeEngine | None = None) -> None:
+    engine = engine or _FakeEngine()
+    Path("providers.toml").write_text(
+        '[[providers]]\nid="fake"\ndisplay_name="Fake"\nkind="local"\ndefault_model="m"\n'
+        'base_url="http://127.0.0.1:1/v1"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("marginalia.ocr.registry.build_engine", lambda *_args, **_kwargs: engine)
 
 
 def _one_page_pdf() -> bytes:
@@ -55,14 +68,16 @@ def _create_stopped_lecture(client: TestClient, markdown: str) -> str:
 
 def test_full_api_flow(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)  # isolate data/ and providers.toml under tmp
-    monkeypatch.setitem(app.dependency_overrides, get_active_engine, _FakeEngine)
+    _use_fake_engine(monkeypatch)
     client = TestClient(app)
 
     assert client.get("/api/settings").json()["strategies"] == ["mirror"]
     vault = str(tmp_path / "vault")
     assert client.put("/api/settings", json={"vault_path": vault}).json()["vault_path"] == vault
 
-    created = client.post("/api/jobs", files={"file": ("notes.pdf", _one_page_pdf(), "application/pdf")}).json()
+    created = client.post(
+        "/api/jobs", files={"file": ("notes.pdf", _one_page_pdf(), "application/pdf")}, data=_FAKE_SELECTION
+    ).json()
     job_id = created["job_id"]
     assert created["pages"] == 1
 
@@ -91,6 +106,19 @@ def test_unknown_job_is_404(tmp_path, monkeypatch) -> None:
     assert client.get("/api/jobs/does-not-exist").status_code == 404
 
 
+def test_select_provider_rejects_blank_model(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    _use_fake_engine(monkeypatch)
+    client = TestClient(app)
+
+    response = client.post("/api/providers/select", json={"provider_id": "fake", "model": "   "})
+
+    assert response.status_code == 422
+    settings = client.get("/api/settings").json()
+    assert settings["active_provider"] is None
+    assert settings["active_model"] is None
+
+
 def test_scan_lists_pdfs_in_scan_folder(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     client = TestClient(app)
@@ -111,10 +139,12 @@ def test_scan_lists_pdfs_in_scan_folder(tmp_path, monkeypatch) -> None:
 
 def test_loose_upload_exports_under_target_dir(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setitem(app.dependency_overrides, get_active_engine, _FakeEngine)
+    _use_fake_engine(monkeypatch)
     client = TestClient(app)
     vault = str(tmp_path / "vault")
-    job_id = client.post("/api/jobs", files={"file": ("memo.pdf", _one_page_pdf(), "application/pdf")}).json()["job_id"]
+    job_id = client.post(
+        "/api/jobs", files={"file": ("memo.pdf", _one_page_pdf(), "application/pdf")}, data=_FAKE_SELECTION
+    ).json()["job_id"]
     assert '"type": "job_done"' in client.get(f"/api/jobs/{job_id}/stream").text
     written = client.post(
         f"/api/jobs/{job_id}/export",
@@ -228,6 +258,199 @@ def test_reexport_preserves_transcript_edited_in_vault(tmp_path, monkeypatch) ->
     assert index.read_bytes() == index_bytes
 
 
+def test_preview_and_copy_preserve_original_and_index(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(app, base_url="http://127.0.0.1")
+    folder = tmp_path / "vault" / "Math"
+    folder.mkdir(parents=True)
+    note = folder / "lecture.md"
+    index = folder / "Math.md"
+    occupied = folder / "lecture (copy).md"
+    note.write_bytes(b"# Original\r\nMy edited note\r\n")
+    index.write_bytes(b"# My index\n")
+    occupied.write_bytes(b"# An earlier copy\n")
+    files_before = {path: path.read_bytes() for path in folder.iterdir()}
+    job_id = _create_stopped_lecture(client, "New transcript")
+    url = f"/api/jobs/{job_id}/export"
+    body = {"vault_path": str(folder.parent), "strategies": ["mirror", "wikilinks"], "target_dir": "Math"}
+    assert client.post(url, json=body).status_code == 409
+    assert client.put("/api/settings", json={"vault_path": str(folder.parent)}).status_code == 200
+
+    response = client.post(f"{url}/conflict", json={"target_dir": "Math"})
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    preview = response.json()
+    assert preview["vault_path"] == str(folder.parent)
+    assert preview["path"] == "Math/lecture.md"
+    assert preview["copy_path"] == "Math/lecture (copy 2).md"
+    assert preview["existing"].encode("utf-8") == files_before[note]
+    assert "New transcript" in preview["generated"]
+    assert "-My edited note" in preview["diff"]
+    assert "+New transcript" in preview["diff"]
+    assert {path: path.read_bytes() for path in folder.iterdir()} == files_before
+
+    copy = folder.parent / preview["copy_path"]
+    confirmation = {"target_dir": "Math", "preview_token": preview["token"]}
+    saved = client.post(f"{url}/copy", json=confirmation)
+    assert saved.status_code == 200
+    assert saved.json()["written"] == [str(copy)]
+    assert copy.read_bytes() == preview["generated"].encode("utf-8")
+    assert all(path.read_bytes() == data for path, data in files_before.items())
+    assert client.post(f"{url}/copy", json=confirmation).status_code == 409
+    assert set(folder.iterdir()) == {*files_before, copy}
+
+
+@pytest.mark.parametrize("changed", ["existing", "generated", "copy_path"])
+def test_copy_refuses_stale_preview(tmp_path, monkeypatch, changed) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(app, base_url="http://localhost:8000")
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    note = vault / "lecture.md"
+    note.write_text("Existing note", encoding="utf-8")
+    job_id = _create_stopped_lecture(client, "Initial transcription")
+    job_url = f"/api/jobs/{job_id}"
+    assert client.put("/api/settings", json={"vault_path": str(vault)}).status_code == 200
+    preview = client.post(f"{job_url}/export/conflict", json={}).json()
+    if changed == "existing":
+        note.write_text("Edited after preview", encoding="utf-8")
+    elif changed == "generated":
+        edited = client.put(
+            f"{job_url}/pages/1",
+            json={"markdown": "New edit", "expected_done": False, "expected_text": "Initial transcription"},
+        )
+        assert edited.status_code == 200
+    elif changed == "copy_path":
+        (vault / preview["copy_path"]).write_text("Someone else's copy", encoding="utf-8")
+    files_before = {path: path.read_bytes() for path in vault.iterdir()}
+
+    stale = client.post(f"{job_url}/export/copy", json={"preview_token": preview["token"]})
+
+    assert stale.status_code == 409
+    assert {path: path.read_bytes() for path in vault.iterdir()} == files_before
+    fresh = client.post(f"{job_url}/export/conflict", json={})
+    assert fresh.status_code == 200
+    assert fresh.json()["token"] != preview["token"]
+
+
+def test_export_copy_refuses_preview_of_previous_vault(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(app, base_url="http://127.0.0.1")
+    first, second = tmp_path / "first", tmp_path / "second"
+    original = b"# Same note in both folders\n"
+    for folder in (first, second):
+        folder.mkdir()
+        (folder / "lecture.md").write_bytes(original)
+    job_id = _create_stopped_lecture(client, "New transcription")
+    url = f"/api/jobs/{job_id}/export"
+    assert client.put("/api/settings", json={"vault_path": str(first)}).status_code == 200
+    preview = client.post(f"{url}/conflict", json={}).json()
+    assert preview["vault_path"] == str(first)
+
+    assert client.put("/api/settings", json={"vault_path": str(second)}).status_code == 200
+    assert client.post(f"{url}/copy", json={"preview_token": preview["token"]}).status_code == 409
+    for folder in (first, second):
+        assert {file.name: file.read_bytes() for file in folder.iterdir()} == {"lecture.md": original}
+    fresh = client.post(f"{url}/conflict", json={}).json()
+    assert fresh["vault_path"] == str(second)
+    assert fresh["token"] != preview["token"]
+    assert fresh["existing"] == preview["existing"]
+    assert fresh["generated"] == preview["generated"]
+
+
+@pytest.mark.parametrize("target_dir", ["../vault", "../other", "nested\\other", "C:notes"])
+def test_export_conflict_routes_reject_invalid_subfolders(tmp_path, monkeypatch, target_dir: str) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(app, base_url="http://127.0.0.1")
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "lecture.md").write_text("Existing note", encoding="utf-8")
+    job_id = _create_stopped_lecture(client, "New transcription")
+    url = f"/api/jobs/{job_id}/export"
+    assert client.put("/api/settings", json={"vault_path": str(vault)}).status_code == 200
+    body = {"target_dir": target_dir}
+    assert client.post(f"{url}/conflict", json=body).status_code == 400
+    assert client.post(f"{url}/copy", json={**body, "preview_token": "0" * 64}).status_code == 400
+    assert sorted(path.name for path in vault.iterdir()) == ["lecture.md"]
+
+
+@pytest.mark.parametrize("endpoint", ["conflict", "copy"])
+def test_export_conflict_routes_require_a_saved_folder_and_reject_body_paths(tmp_path, monkeypatch, endpoint) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(app, base_url="http://127.0.0.1")
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    job_id = _create_stopped_lecture(client, "New transcription")
+    url = f"/api/jobs/{job_id}/export/{endpoint}"
+    request = {"preview_token": "0" * 64} if endpoint == "copy" else {}
+    missing_folder = client.post(url, json=request)
+    assert missing_folder.status_code == 409
+    assert "Save an export folder" in missing_folder.json()["detail"]
+    assert client.post(url, json={**request, "vault_path": str(vault)}).status_code == 422
+    assert list(vault.iterdir()) == []
+
+
+@pytest.mark.parametrize("endpoint", ["conflict", "copy"])
+def test_export_copy_routes_reject_nonlocal_http_hosts(tmp_path, monkeypatch, endpoint) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(app, base_url="http://example.test")
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    job_id = _create_stopped_lecture(client, "New transcription")
+    assert client.put("/api/settings", json={"vault_path": str(vault)}).status_code == 200
+    response = client.post(
+        f"/api/jobs/{job_id}/export/{endpoint}",
+        json={"preview_token": "0" * 64} if endpoint == "copy" else {},
+    )
+    assert response.status_code == 403
+    assert list(vault.iterdir()) == []
+
+
+@pytest.mark.parametrize("endpoint", ["conflict", "copy"])
+@pytest.mark.parametrize("job_id", ["a" * 31, "a" * 33, "A" * 32, "a" * 31 + "-", "a" * 32 + "%0A"])
+def test_export_conflict_routes_validate_job_id_before_store_access(tmp_path, monkeypatch, endpoint, job_id) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    def unexpected_load(*args: object) -> None:
+        pytest.fail("The route attempted to load an invalid job ID.")
+
+    monkeypatch.setattr("marginalia.jobs.store.JobStore.load", unexpected_load)
+    client = TestClient(app, base_url="http://127.0.0.1")
+    response = client.post(
+        f"/api/jobs/{job_id}/export/{endpoint}",
+        json={"preview_token": "0" * 64} if endpoint == "copy" else {},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["path", "job_id"]
+
+
+@pytest.mark.parametrize("linked_folder", [False, True])
+def test_conflict_preview_refuses_linked_destination(tmp_path, monkeypatch, linked_folder) -> None:
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(app, base_url="http://127.0.0.1")
+    vault = tmp_path / "vault"
+    real_folder = vault / "real"
+    real_folder.mkdir(parents=True)
+    original = real_folder / "lecture.md"
+    original.write_text("Original note", encoding="utf-8")
+    link = vault / ("linked" if linked_folder else "lecture.md")
+    try:
+        link.symlink_to(real_folder if linked_folder else original, target_is_directory=linked_folder)
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:
+            raise
+        pytest.skip("Creating symlinks requires an additional Windows privilege")
+    job_id = _create_stopped_lecture(client, "New transcription")
+    url = f"/api/jobs/{job_id}/export"
+    assert client.put("/api/settings", json={"vault_path": str(vault)}).status_code == 200
+    body = {"target_dir": "linked" if linked_folder else ""}
+    assert client.post(f"{url}/conflict", json=body).status_code == 409
+    assert client.post(f"{url}/copy", json={**body, "preview_token": "0" * 64}).status_code == 409
+    assert original.read_text(encoding="utf-8") == "Original note"
+    assert sorted(vault.iterdir()) == sorted((real_folder, link))
+    assert list(real_folder.iterdir()) == [original]
+
+
 @pytest.mark.parametrize(
     ("blocked", "destination"),
     [("lecture.md", "Math/lecture.md"), ("Math", "Math/lecture.md"), ("Math.md", "Math/Math.md")],
@@ -303,34 +526,213 @@ def test_providers_status_reports_state(tmp_path, monkeypatch) -> None:
         '[[providers]]\nid="claude"\ndisplay_name="Claude"\nkind="cloud"\ndefault_model="claude-sonnet-4-6"\n',
         encoding="utf-8",
     )
-    monkeypatch.setattr("marginalia.api.providers.is_claude_authenticated", lambda: False)
+    monkeypatch.setattr("marginalia.config.read_secret", lambda _name: None)
     client = TestClient(app)
     by_id = {p["id"]: p for p in client.get("/api/providers/status").json()["providers"]}
     assert by_id["ollama"]["state"] == "unreachable"  # nothing on 127.0.0.1:1
     assert by_id["gemini"]["state"] == "needs_key"  # placeholder key
-    assert by_id["claude"]["state"] == "unknown"  # probe says not signed in
+    assert by_id["claude"]["state"] == "needs_key"
 
 
-def test_claude_status_ready_when_authenticated(tmp_path, monkeypatch) -> None:
+@pytest.fixture
+def provider_keys(monkeypatch) -> dict[str, str]:
+    keys: dict[str, str] = {}
+    monkeypatch.setattr("marginalia.config.read_secret", keys.get)
+    monkeypatch.setattr("marginalia.config.write_secret", keys.__setitem__)
+    monkeypatch.setattr("marginalia.api.providers.write_secret", keys.__setitem__)
+    return keys
+
+
+@pytest.mark.parametrize("status", (200, 401, 404, 503))
+def test_claude_provider_reports_api_key_and_model_status(tmp_path, monkeypatch, provider_keys, status) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "providers.toml").write_text(
-        '[[providers]]\nid="claude"\ndisplay_name="Claude"\nkind="cloud"\ndefault_model="claude-sonnet-4-6"\n',
+        '[[providers]]\nid="claude"\ndisplay_name="Claude (cloud, subscription)"\nkind="cloud"\n',
         encoding="utf-8",
     )
-    monkeypatch.setattr("marginalia.api.providers.is_claude_authenticated", lambda: True)
+
+    def get_model(key: str, model: str) -> str:
+        assert key == "claude-test-key"
+        assert model == "claude-sonnet-4-6"
+        if status != 200:
+            request = httpx.Request("GET", "https://api.anthropic.com/v1/models/claude-sonnet-4-6")
+            response = httpx.Response(status, request=request)
+            response.raise_for_status()
+        return model
+
+    monkeypatch.setattr("marginalia.api.providers.get_claude_model", get_model)
     client = TestClient(app)
-    claude = client.get("/api/providers/status").json()["providers"][0]
-    assert claude["state"] == "ready"  # credential detected → signed in
+    assert client.get("/api/providers/status").json()["providers"][0]["state"] == "needs_key"
+    response = client.post("/api/providers/claude/key", json={"api_key": "claude-test-key"})
+    assert response.status_code == 200
+    assert provider_keys["api-key:claude"] == "claude-test-key"
+    assert "claude-test-key" not in response.text
+    result = response.json()
+    assert result["display_name"] == "Claude (cloud)"
+    assert result["state"] == {200: "ready", 401: "invalid_key", 404: "no_model", 503: "unreachable"}[status]
 
 
-def test_claude_auth_detects_env_token(monkeypatch) -> None:
-    from marginalia.claude_auth import is_claude_authenticated
+def test_legacy_api_keys_migrate_at_startup_without_leaking(tmp_path, monkeypatch, provider_keys) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(
+        json.dumps({"api_keys": {"gemini": "legacy-gemini"}, "scan_folder": "folder"}), encoding="utf-8"
+    )
+    with TestClient(app) as client:
+        for response in (
+            client.get("/api/settings"),
+            client.put("/api/settings", json={"scan_folder": "new-folder"}),
+            client.post("/api/providers/select", json={"provider_id": "gemini"}),
+        ):
+            assert response.status_code == 200
+            assert "api_keys" not in response.json()
+            assert "legacy-gemini" not in response.text
+    assert provider_keys["api-key:gemini"] == "legacy-gemini"
+    assert "legacy-gemini" not in settings.read_text(encoding="utf-8")
 
-    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "stub-token")
-    assert is_claude_authenticated() is True
+
+def test_bom_settings_are_read_and_migrated(tmp_path, monkeypatch, provider_keys) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    original = {"api_keys": {"gemini": "legacy-gemini"}, "scan_folder": "original-folder"}
+    settings.write_text(json.dumps(original), encoding="utf-8-sig")
+
+    assert TestClient(app).get("/api/settings").json()["scan_folder"] == "original-folder"
+    with TestClient(app) as client:
+        response = client.get("/api/settings")
+        assert response.json()["scan_folder"] == "original-folder"
+        assert "legacy-gemini" not in response.text
+
+    assert provider_keys["api-key:gemini"] == "legacy-gemini"
+    assert json.loads(settings.read_text(encoding="utf-8")) == {"scan_folder": "original-folder"}
 
 
-def test_set_cloud_key_makes_gemini_ready(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "original",
+    (
+        b'{"api_keys": {"gemini": "truncated-secret"}',
+        b'[{"api_keys": {"gemini":"malformed-root"}}]',
+        b'{"scan_folder": [], "api_keys": {"gemini":"malformed-settings"}}',
+        b'{"api_keys": {"gemini": {"value":"malformed-keys"}}}',
+        b'{"api_keys":{"gemini":"bad-encoding"}}\xff',
+        b'{"api_keys":{"gemini":"non-standard-json"}, "extra": NaN}',
+    ),
+)
+def test_settings_writes_protect_invalid_files(tmp_path, monkeypatch, provider_keys, original) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_bytes(original)
+
+    with TestClient(app) as client:
+        assert client.get("/api/settings").json()["scan_folder"] is None
+        _assert_settings_write_conflicts(client)
+    assert provider_keys == {}
+    assert settings.read_bytes() == original
+
+
+def test_settings_writes_protect_unreadable_files(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    original = b'{"scan_folder":"old"}'
+    settings.write_bytes(original)
+    read_text = Path.read_text
+
+    def inaccessible(path, *args, **kwargs):
+        if path.resolve() == settings:
+            raise PermissionError("fixture settings cannot be read")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", inaccessible)
+    with TestClient(app) as client:
+        assert client.get("/api/settings").json()["scan_folder"] is None
+        _assert_settings_write_conflicts(client)
+    assert settings.read_bytes() == original
+
+
+def test_settings_writes_preserve_readable_file_on_replace_failure(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    original = b'{"scan_folder":"old"}'
+    settings.write_bytes(original)
+
+    def prevent_replace(_source, _destination):
+        raise PermissionError("fixture settings cannot be replaced")
+
+    monkeypatch.setattr("marginalia.config.os.replace", prevent_replace)
+    with TestClient(app) as client:
+        assert client.get("/api/settings").json()["scan_folder"] == "old"
+        _assert_settings_write_conflicts(client)
+    assert settings.read_bytes() == original
+    assert list(settings.parent.iterdir()) == [settings]
+
+
+def _assert_settings_write_conflicts(client: TestClient) -> None:
+    for body in ({"scan_folder": "new"}, {"vault_path": "new"}):
+        response = client.put("/api/settings", json=body)
+        assert response.status_code == 409
+        assert "back up" in response.json()["detail"]
+    response = client.post("/api/providers/select", json={"provider_id": "gemini"})
+    assert response.status_code == 409
+    assert "back up" in response.json()["detail"]
+
+
+def test_provider_status_reports_a_pending_key_migration(tmp_path, monkeypatch, provider_keys) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = tmp_path / "data" / "settings.json"
+    settings.parent.mkdir()
+    original = b'{"api_keys":{"claude":"legacy-claude-secret"}}'
+    settings.write_bytes(original)
+    (tmp_path / "providers.toml").write_text(
+        '[[providers]]\nid="claude"\ndisplay_name="Claude"\nkind="cloud"\n',
+        encoding="utf-8",
+    )
+
+    def unavailable(*_args):
+        raise CredentialStoreUnavailable("fixture store is read-only")
+
+    monkeypatch.setattr("marginalia.config.write_secret", unavailable)
+    with TestClient(app) as client:
+        response = client.get("/api/providers/status")
+        status = response.json()["providers"][0]
+        assert status["state"] == "key_migration_pending"
+        assert "restart" in status["hint"]
+        assert "legacy-claude-secret" not in response.text
+        assert "legacy-claude-secret" not in client.get("/api/settings").text
+
+    assert provider_keys == {}
+    assert settings.read_bytes() == original
+
+
+def test_key_validation_and_unavailable_store_never_echo_secrets(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "providers.toml").write_text(
+        '[[providers]]\nid="claude"\ndisplay_name="Claude"\nkind="cloud"\n',
+        encoding="utf-8",
+    )
+
+    def unavailable(*_args):
+        raise CredentialStoreUnavailable("private diagnostic")
+
+    monkeypatch.setattr("marginalia.config.read_secret", unavailable)
+    monkeypatch.setattr("marginalia.api.providers.write_secret", unavailable)
+    client = TestClient(app)
+    status = client.get("/api/providers/status")
+    assert status.json()["providers"][0]["state"] == "key_store_unavailable"
+    invalid = client.post("/api/providers/claude/key", json={"api_key": {"value": "malformed-secret"}})
+    assert invalid.status_code == 422
+    assert "malformed-secret" not in invalid.text
+    failed = client.post("/api/providers/claude/key", json={"api_key": "valid-secret"})
+    assert failed.status_code == 503
+    assert "valid-secret" not in failed.text and "private diagnostic" not in failed.text
+    assert not (tmp_path / "data" / "settings.json").exists()
+
+
+def test_set_cloud_key_makes_gemini_ready(tmp_path, monkeypatch, provider_keys) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "providers.toml").write_text(
         '[[providers]]\nid="gemini"\ndisplay_name="Gemini"\nkind="cloud"\nbase_url="https://x/v1"\n',
@@ -347,7 +749,8 @@ def test_set_cloud_key_makes_gemini_ready(tmp_path, monkeypatch) -> None:
     # vision-capable set instead of whatever Gemini's own catalogue endpoint happens to return.
     assert saved["models"] == CLOUD_MODELS["gemini"]
     assert len(saved["models"]) > 1  # a real picker, not just the default model
-    # persisted across requests (settings.json overlay)
+    assert provider_keys["api-key:gemini"] == "a-real-key"
+    # The protected store supplies the key to subsequent requests.
     assert client.get("/api/providers/status").json()["providers"][0]["state"] == "ready"
 
 
@@ -412,13 +815,13 @@ def test_providers_status_probes_concurrently(tmp_path, monkeypatch) -> None:
     assert elapsed < probe_delay * (provider_count - 1)
 
 
-def test_set_key_rejected_for_claude(tmp_path, monkeypatch) -> None:
+def test_set_key_rejected_for_local_provider(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "providers.toml").write_text(
-        '[[providers]]\nid="claude"\ndisplay_name="Claude"\nkind="cloud"\n', encoding="utf-8"
+        '[[providers]]\nid="ollama"\ndisplay_name="Ollama"\nkind="local"\n', encoding="utf-8"
     )
     client = TestClient(app)
-    assert client.post("/api/providers/claude/key", json={"api_key": "x"}).status_code == 400
+    assert client.post("/api/providers/ollama/key", json={"api_key": "x"}).status_code == 400
 
 
 def test_load_on_unsupported_provider_is_501(tmp_path, monkeypatch) -> None:
@@ -447,18 +850,15 @@ def test_non_pdf_upload_is_400(tmp_path, monkeypatch) -> None:
 
 def test_ocr_stream_with_fake_engine(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
-    app.dependency_overrides[get_active_engine] = lambda: _FakeEngine()
-    try:
-        client = TestClient(app)
-        job_id = client.post("/api/jobs", files={"file": ("n.pdf", _one_page_pdf(), "application/pdf")}).json()[
-            "job_id"
-        ]
-        body = client.get(f"/api/jobs/{job_id}/stream").text
-        assert "page_started" in body
-        assert "transcribed" in body
-        assert "job_done" in body
-    finally:
-        app.dependency_overrides.clear()
+    _use_fake_engine(monkeypatch)
+    client = TestClient(app)
+    job_id = client.post(
+        "/api/jobs", files={"file": ("n.pdf", _one_page_pdf(), "application/pdf")}, data=_FAKE_SELECTION
+    ).json()["job_id"]
+    body = client.get(f"/api/jobs/{job_id}/stream").text
+    assert "page_started" in body
+    assert "transcribed" in body
+    assert "job_done" in body
 
 
 async def test_running_export_is_rejected_and_confirmed_stop_exports_saved_prefix(tmp_path, monkeypatch) -> None:
@@ -477,13 +877,15 @@ async def test_running_export_is_rejected_and_confirmed_stop_exports_saved_prefi
 
     monkeypatch.chdir(tmp_path)
     engine = PausedEngine()
-    monkeypatch.setitem(app.dependency_overrides, get_active_engine, lambda: engine)
+    _use_fake_engine(monkeypatch, engine)
     transport = httpx.ASGITransport(app=app)
     async with (
         httpx.AsyncClient(transport=transport, base_url="http://test") as client,
         httpx.AsyncClient(transport=transport, base_url="http://test") as stale_tab,
     ):
-        created = await client.post("/api/jobs", files={"file": ("n.pdf", _one_page_pdf(), "application/pdf")})
+        created = await client.post(
+            "/api/jobs", files={"file": ("n.pdf", _one_page_pdf(), "application/pdf")}, data=_FAKE_SELECTION
+        )
         job_url = f"/api/jobs/{created.json()['job_id']}"
         vault = tmp_path / "vault"
         export_body = {"vault_path": str(vault), "strategies": ["mirror"]}
@@ -523,7 +925,7 @@ async def test_running_export_is_rejected_and_confirmed_stop_exports_saved_prefi
         assert stale_state["status"] == "stopped"
         assert stale_state["pages"][0]["done"] is False
         edit = {"markdown": "stale tab edit", "expected_done": False, "expected_text": "saved partial prefix"}
-        resumed = await client.post(f"{job_url}/resume")
+        resumed = await client.post(f"{job_url}/resume", json={"expected_binding": _FAKE_SELECTION})
         assert resumed.json()["status"] == "pending"
         assert (await stale_tab.put(f"{job_url}/pages/1", json=edit)).status_code == 409
 
@@ -558,9 +960,11 @@ async def test_failed_job_keeps_saved_correction_until_explicit_retry(tmp_path, 
 
     monkeypatch.chdir(tmp_path)
     engine = FailOnceEngine()
-    monkeypatch.setitem(app.dependency_overrides, get_active_engine, lambda: engine)
+    _use_fake_engine(monkeypatch, engine)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        created = await client.post("/api/jobs", files={"file": ("error.pdf", _one_page_pdf(), "application/pdf")})
+        created = await client.post(
+            "/api/jobs", files={"file": ("error.pdf", _one_page_pdf(), "application/pdf")}, data=_FAKE_SELECTION
+        )
         job_url = f"/api/jobs/{created.json()['job_id']}"
         failed = await client.get(f"{job_url}/stream")
         assert '"type": "error"' in failed.text
@@ -577,7 +981,9 @@ async def test_failed_job_keeps_saved_correction_until_explicit_retry(tmp_path, 
         assert engine.calls == 1
         assert (await client.get(job_url)).json()["status"] == "error"
 
-        assert (await client.post(f"{job_url}/resume")).json()["status"] == "pending"
+        assert (await client.post(f"{job_url}/resume", json={"expected_binding": _FAKE_SELECTION})).json()[
+            "status"
+        ] == "pending"
         retried = await client.get(f"{job_url}/stream")
         assert '"type": "job_done"' in retried.text
         assert engine.calls == 2
@@ -594,12 +1000,14 @@ async def test_edit_started_on_incomplete_page_conflicts_if_ocr_finishes_before_
         await app(scope, receive, send)
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setitem(app.dependency_overrides, get_active_engine, _FakeEngine)
+    _use_fake_engine(monkeypatch)
     async with (
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as ocr_tab,
         httpx.AsyncClient(transport=httpx.ASGITransport(app=hold_put), base_url="http://test") as editing_tab,
     ):
-        created = await ocr_tab.post("/api/jobs", files={"file": ("note.pdf", _one_page_pdf(), "application/pdf")})
+        created = await ocr_tab.post(
+            "/api/jobs", files={"file": ("note.pdf", _one_page_pdf(), "application/pdf")}, data=_FAKE_SELECTION
+        )
         job_url = f"/api/jobs/{created.json()['job_id']}"
         assert (await ocr_tab.post(f"{job_url}/stop")).json()["status"] == "stopped"
         draft = (await editing_tab.get(job_url)).json()["pages"][0]
@@ -617,7 +1025,9 @@ async def test_edit_started_on_incomplete_page_conflicts_if_ocr_finishes_before_
 
         try:
             await asyncio.wait_for(put_arrived.wait(), timeout=3)
-            assert (await ocr_tab.post(f"{job_url}/resume")).json()["status"] == "pending"
+            assert (await ocr_tab.post(f"{job_url}/resume", json={"expected_binding": _FAKE_SELECTION})).json()[
+                "status"
+            ] == "pending"
             assert '"type": "job_done"' in (await ocr_tab.get(f"{job_url}/stream")).text
         finally:
             release_put.set()
@@ -639,13 +1049,15 @@ async def test_edit_started_on_incomplete_page_conflicts_if_ocr_finishes_before_
 @pytest.mark.parametrize("completed", [True, False], ids=["completed", "stopped"])
 async def test_second_edit_from_same_snapshot_is_rejected(tmp_path, monkeypatch, completed: bool) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setitem(app.dependency_overrides, get_active_engine, _FakeEngine)
+    _use_fake_engine(monkeypatch)
     transport = httpx.ASGITransport(app=app)
     async with (
         httpx.AsyncClient(transport=transport, base_url="http://test") as first_tab,
         httpx.AsyncClient(transport=transport, base_url="http://test") as second_tab,
     ):
-        created = await first_tab.post("/api/jobs", files={"file": ("note.pdf", _one_page_pdf(), "application/pdf")})
+        created = await first_tab.post(
+            "/api/jobs", files={"file": ("note.pdf", _one_page_pdf(), "application/pdf")}, data=_FAKE_SELECTION
+        )
         job_url = f"/api/jobs/{created.json()['job_id']}"
         page_url = f"{job_url}/pages/1"
         if completed:

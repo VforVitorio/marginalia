@@ -1,24 +1,29 @@
-"""Load and unify marginalia's configuration.
+"""Read the provider catalogue and user settings.
 
-Two sources, two purposes (see docs/ARCHITECTURE.md §7):
-- ``providers.toml``     : catalogue of OCR providers + secrets. Static; the dev edits it once.
-- ``data/settings.json`` : day-to-day choices the UI writes. Mutable at runtime.
-
-Keeping them separate is what enables the product principle "the user never edits config for daily
-use": ``providers.toml`` is seed/credentials, ``settings.json`` is written by the app.
+Provider definitions and optional manually configured keys live in providers.toml.
+The UI writes its preferences to settings.json and stores API keys in the OS credential store.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import tomllib
 from pathlib import Path
 from tempfile import mkstemp
+from threading import Lock
+from typing import Never
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
+
+from marginalia.credentials import CredentialStoreUnavailable, read_secret, write_secret
 
 logger = logging.getLogger(__name__)
+_settings_lock = Lock()
+PLACEHOLDER_API_KEY_PREFIX = "PUT_YOUR"
+CHATGPT_PROVIDER_ID = "chatgpt"
+CHATGPT_PROVIDER_NAME = "ChatGPT plan"
 
 
 def _resolve_home_dir(env_value: str | None) -> Path | None:
@@ -56,15 +61,15 @@ class ProviderConfig(BaseModel):
     display_name: str
     kind: str  # "local" | "cloud"
     base_url: str | None = None
-    api_key: str | None = None
+    api_key: str | None = Field(default=None, repr=False)
+    credentials_unavailable: bool = False
     default_model: str | None = None
+    requires_account: bool = False
 
 
 # ponytail: curated list; fetch from the API if it drifts. Gemini's own ``/models`` endpoint lists
 # dozens of models unrelated to OCR (embeddings, text-only, deprecated previews), so the picker
 # offers this hand-picked, vision-capable subset instead of the raw probe result (issue #148).
-# Claude has no such list — it's a single subscription surface, picked via the Agent SDK, not a
-# model catalogue — so it is deliberately absent here.
 CLOUD_MODELS: dict[str, list[str]] = {
     "gemini": [
         "gemini-2.5-flash",
@@ -82,56 +87,141 @@ class Settings(BaseModel):
     scan_folder: str | None = None
     active_provider: str | None = None
     active_model: str | None = None
+    active_provider_account_id: str | None = None
     strategies: list[str] = Field(default_factory=lambda: ["mirror"])
-    api_keys: dict[str, str] = Field(default_factory=dict)  # provider_id -> cloud API key entered in the UI
 
 
 def load_providers(path: Path = PROVIDERS_PATH) -> list[ProviderConfig]:
-    """Read the provider catalogue. Empty list if the file does not exist yet."""
-    if not path.exists():
-        return []
-    raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    return [ProviderConfig(**entry) for entry in raw.get("providers", [])]
+    """Read configured providers and append the built-in ChatGPT plan provider."""
+    raw = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    providers = [
+        ProviderConfig(**entry) for entry in raw.get("providers", []) if entry.get("id") != CHATGPT_PROVIDER_ID
+    ]
+    for provider in providers:
+        if provider.id == "claude" and provider.display_name == "Claude (cloud, subscription)":
+            provider.display_name = "Claude (cloud)"
+    providers.append(
+        ProviderConfig(id=CHATGPT_PROVIDER_ID, display_name=CHATGPT_PROVIDER_NAME, kind="cloud", requires_account=True)
+    )
+    return providers
 
 
-def resolve_providers(settings: Settings) -> list[ProviderConfig]:
-    """Provider catalogue with UI-entered API keys overlaid on the seed catalogue.
+def provider_key_name(provider_id: str) -> str:
+    """Return the credential name for a provider's user-supplied API key."""
+    return f"api-key:{provider_id}"
 
-    Lets a user paste a cloud key from the app (saved to ``settings.json``) without editing
-    ``providers.toml``. A settings key wins over the seed; a provider with no override keeps its
-    seed key (or ``None``). This is how a UI-entered key reaches both the status probe and the engine.
-    """
-    overlaid: list[ProviderConfig] = []
-    for provider in load_providers():
-        key = settings.api_keys.get(provider.id)
-        overlaid.append(provider.model_copy(update={"api_key": key}) if key else provider)
-    return overlaid
+
+def resolve_provider_credentials(provider: ProviderConfig) -> ProviderConfig:
+    """Overlay a protected UI key on the catalogue's optional manually configured key."""
+    if provider.kind != "cloud" or provider.id == CHATGPT_PROVIDER_ID:
+        return provider
+    static_key = provider.api_key
+    if static_key and static_key.startswith(PLACEHOLDER_API_KEY_PREFIX):
+        provider = provider.model_copy(update={"api_key": None})
+    try:
+        key = read_secret(provider_key_name(provider.id))
+    except CredentialStoreUnavailable:
+        return provider.model_copy(update={"credentials_unavailable": True})
+    if not key or key.startswith(PLACEHOLDER_API_KEY_PREFIX):
+        return provider
+    return provider.model_copy(update={"api_key": key})
+
+
+class SettingsFileError(OSError):
+    """Existing settings are invalid or cannot be read or written."""
+
+
+def _reject_json_constant(_: str) -> Never:
+    raise ValueError("Non-standard JSON value in settings.")
+
+
+def _read_settings_file(path: Path) -> tuple[Settings, dict]:
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise SettingsFileError("The settings link points to a missing file.") from None
+        return Settings(), {}
+    except (OSError, UnicodeError):
+        raise SettingsFileError("Could not read the settings file.") from None
+
+    try:
+        raw = json.loads(text, parse_constant=_reject_json_constant)
+        if not isinstance(raw, dict):
+            raise ValueError("Expected a JSON object in settings.")
+        keys = raw.get("api_keys", {})
+        if not isinstance(keys, dict) or not all(isinstance(value, str) for value in keys.values()):
+            raise ValueError("Invalid legacy provider keys in settings.")
+        return Settings.model_validate(raw), raw
+    except (ValueError, RecursionError):
+        raise SettingsFileError("Malformed settings file.") from None
+
+
+def has_pending_api_key_migration(provider_id: str, path: Path = SETTINGS_PATH) -> bool:
+    """Check for a legacy key without exposing it to provider resolution."""
+    try:
+        _, raw = _read_settings_file(path)
+    except SettingsFileError:
+        return False
+
+    key = raw.get("api_keys", {}).get(provider_id, "").strip()
+    return bool(key) and not key.startswith(PLACEHOLDER_API_KEY_PREFIX)
+
+
+def migrate_legacy_api_keys(path: Path = SETTINGS_PATH) -> None:
+    """Move legacy UI keys into protected storage before rewriting the settings file."""
+    with _settings_lock:
+        try:
+            _, raw = _read_settings_file(path)
+        except SettingsFileError:
+            logger.warning("Skipped OCR key migration. Recover data/settings.json before restarting.")
+            return
+
+        if "api_keys" not in raw:
+            return
+
+        try:
+            for provider_id, key in raw["api_keys"].items():
+                if key:
+                    name = provider_key_name(provider_id)
+                    # Preserve newer values from earlier partial migrations or credential updates.
+                    if read_secret(name) is None:
+                        write_secret(name, key)
+            del raw["api_keys"]
+            write_text_atomic(path, json.dumps(raw, indent=2))
+        except (CredentialStoreUnavailable, OSError):
+            logger.warning("Legacy OCR keys could not be migrated. Enable the OS credential store and restart.")
 
 
 def load_settings(path: Path = SETTINGS_PATH) -> Settings:
-    """Read the user's choices. Defaults if nothing has been saved yet, or if the file is corrupt.
+    """Read settings. Use defaults until an unreadable or damaged file can be recovered."""
+    settings, _ = load_settings_snapshot(path)
+    return settings
 
-    BE-12: every route that touches settings calls this, so a malformed ``settings.json`` (a crash
-    mid-write predating ``write_text_atomic``, or manual editing) must not 500 every endpoint in the
-    app. ``model_validate_json`` raises ``ValidationError`` for both invalid JSON syntax and schema
-    mismatches (pydantic v2 wraps the JSON parser's errors the same way), so catching just that one
-    exception type covers both failure shapes. Losing the user's saved choices is an acceptable
-    trade for keeping the app usable — the alternative is bricking it until they hand-delete a file
-    they were promised never to touch.
-    """
-    if not path.exists():
-        return Settings()
+
+def load_settings_snapshot(path: Path = SETTINGS_PATH) -> tuple[Settings, bool]:
+    """Return settings and distinguish a missing file from an unreadable file."""
     try:
-        return Settings.model_validate_json(path.read_text(encoding="utf-8"))
-    except ValidationError:
-        logger.warning("Corrupt settings.json at %s — falling back to defaults.", path)
-        return Settings()
+        settings, _ = _read_settings_file(path)
+    except SettingsFileError:
+        logger.warning("Could not load settings.json. Using defaults without modifying the file.")
+        return Settings(), False
+    return settings, True
 
 
 def save_settings(settings: Settings, path: Path = SETTINGS_PATH) -> None:
-    """Persist the user's choices (the UI calls this whenever something changes)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_text_atomic(path, settings.model_dump_json(indent=2))
+    """Persist preferences, preserving unreadable settings and unmigrated legacy keys."""
+    with _settings_lock:
+        _, existing = _read_settings_file(path)
+        data = settings.model_dump()
+        if "api_keys" in existing:
+            # Settings edits must not discard legacy keys after a failed migration.
+            data["api_keys"] = existing["api_keys"]
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_text_atomic(path, json.dumps(data, indent=2))
+        except OSError:
+            raise SettingsFileError("Could not write the settings file.") from None
 
 
 def write_text_atomic(path: Path, text: str, *, encoding: str = "utf-8") -> None:

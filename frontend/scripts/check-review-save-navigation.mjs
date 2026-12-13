@@ -55,9 +55,16 @@ try {
   });
   page.on("pageerror", (error) => consoleErrors.push({ text: error.message, url: "" }));
 
+  const providerResponse = await page.request.get(new URL("/api/providers/status", url).href);
+  assert.ok(providerResponse.ok(), await providerResponse.text());
+  const { providers } = await providerResponse.json();
+  const fixture = providers.find((provider) => provider.kind === "local" && provider.current_model);
+  assert.ok(fixture, "Configure a local fixture provider with a default model.");
   const create = await page.request.post(new URL("/api/jobs", url).href, {
     multipart: {
       file: { name: "review-navigation.pdf", mimeType: "application/pdf", buffer: blankPdf() },
+      provider_id: fixture.id,
+      model: fixture.current_model,
     },
   });
   assert.ok(create.ok(), await create.text());
@@ -146,7 +153,7 @@ try {
   await stepExport.click();
   await page.locator("#vault-path").fill(vault);
   const exportResponse = page.waitForResponse(`${jobUrl}/export`);
-  await page.getByRole("button", { name: "Export to Obsidian →" }).click();
+  await page.getByRole("button", { name: "Export Markdown →" }).click();
   const exported = await exportResponse;
   assert.ok(exported.ok(), await exported.text());
   await expect(page.getByRole("heading", { name: "Exported!" })).toBeVisible();

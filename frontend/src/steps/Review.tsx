@@ -2,27 +2,24 @@
  * Review page transcriptions as OCR runs and save edits before export.
  */
 
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import {
-  ApiError,
-  getJob,
-  resumeJob,
-  stopJob,
-  updatePageMarkdown,
-  pageImageUrl,
-  type PageState,
-} from "../api/client";
-import type { SseEvent, StreamPage } from "../lib/sse";
-import { useJobStream } from "../lib/useJobStream";
-import { applyPageEvent, canEditReviewPage, canExportReview, type OcrStatus } from "../lib/reviewReducer";
+import { memo, useCallback, useLayoutEffect, useState } from "react";
+import { CHATGPT_PROVIDER_ID, pageImageUrl, type OcrSelection, type ProviderStatus } from "../api/client";
+import { ChatGPTUsageLink } from "../components/ChatGPTPanel";
+import type { StreamPage } from "../lib/sse";
+import { canEditReviewPage, canExportReview } from "../lib/reviewReducer";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { MarkdownEditor } from "../components/MarkdownEditor";
 import { Spinner } from "../components/Spinner";
+import { useReviewJob } from "./useReviewJob";
 
 interface ReviewProps {
   jobId: string;
   jobName: string;
   pageCount: number;
+  selection: OcrSelection | null;
+  needsProviderAccount: boolean;
+  providers: ProviderStatus[] | null;
+  selectingProvider: boolean;
   onExport: () => void;
   onExportReadyChange: (ready: boolean) => void;
   onPendingWorkChange: (pending: boolean) => void;
@@ -30,312 +27,26 @@ interface ReviewProps {
   onForget: () => void;
 }
 
-interface PageEditBase {
-  expectedDone: boolean;
-  expectedText: string;
-}
-
-interface PageEdit {
-  markdown: string;
-  base: PageEditBase;
-}
-
-type SaveStatus = { type: "saving" } | { type: "error"; message: string; edit: PageEdit };
-
-function savedPages(pages: PageState[]): StreamPage[] {
-  return pages.map(({ index, markdown, done }) => ({ index, markdown, done, streaming: false }));
-}
-
 export function Review({
   jobId,
   jobName,
   pageCount,
+  selection,
+  needsProviderAccount,
+  providers,
+  selectingProvider,
   onExport,
   onExportReadyChange,
   onPendingWorkChange,
   onBack,
   onForget,
 }: ReviewProps) {
-  const [pages, setPages] = useState<StreamPage[]>([]);
   // activePage is the 1-based page index (not an array position) — look pages up by .index.
   const [activePage, setActivePage] = useState(1);
-  const [ocrStatus, setOcrStatus] = useState<OcrStatus>("running");
-  const [streamReady, setStreamReady] = useState(false);
-  const [pendingAction, setPendingAction] = useState<"stop" | "resume" | null>(null);
-  const [streamError, setStreamError] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [initialLoading, setInitialLoading] = useState(true);
-  const [loadAttempt, setLoadAttempt] = useState(0);
-
-  const streamClosed = useRef(false);
-  const editedPages = useRef(new Set<number>());
-  const editBases = useRef(new Map<number, PageEditBase>());
-  const [pageSaves, setPageSaves] = useState(() => new Map<number, SaveStatus>());
-  const saveTimers = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
-  const pendingSaves = useRef(new Map<number, PageEdit>());
-  const saveRequests = useRef(new Map<number, Promise<void>>());
-
-  const rememberPersistedPages = useCallback((persisted: Pick<StreamPage, "index" | "done" | "markdown">[]) => {
-    for (const page of persisted) {
-      if (!editedPages.current.has(page.index)) {
-        editBases.current.set(page.index, { expectedDone: page.done, expectedText: page.markdown });
-      }
-    }
-  }, []);
-
-  // ── Initial state fetch ──────────────────────────────────────────────────
-
-  useEffect(() => {
-    let active = true;
-    getJob(jobId)
-      .then((job) => {
-        if (!active) return;
-        rememberPersistedPages(job.pages);
-        setPages(savedPages(job.pages));
-        if (job.status === "done" || job.status === "stopped" || job.status === "error") setOcrStatus(job.status);
-      })
-      .catch((err) => {
-        if (!active) return;
-        if (err instanceof ApiError && err.status === 404) {
-          setLoadError("This saved job is no longer available.");
-        } else {
-          setLoadError(err instanceof Error ? err.message : "Couldn't load this job.");
-        }
-      })
-      .finally(() => {
-        if (active) setInitialLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [jobId, loadAttempt, rememberPersistedPages]);
-
-  // ── SSE stream ───────────────────────────────────────────────────────────
-
-  // page_delta frames arrive one per token, each its own SSE task — React 18
-  // can't batch across separate browser tasks, so without buffering, render
-  // rate equals token rate. Accumulate delta text per page in a ref and flush
-  // to state once per animation frame: many token concatenations collapse
-  // into one setPages call, capping re-renders at the display refresh rate.
-  const deltaBuffer = useRef<Map<number, string>>(new Map());
-  const flushHandle = useRef<number | null>(null);
-
-  const applyDeltaBuffer = useCallback(() => {
-    flushHandle.current = null;
-    if (deltaBuffer.current.size === 0) return;
-    const updates = deltaBuffer.current;
-    deltaBuffer.current = new Map();
-    setPages((prev) => {
-      let next = prev;
-      for (const [index, text] of updates) {
-        next = applyPageEvent(next, { type: "page_delta", index, text });
-      }
-      return next;
-    });
-  }, []);
-
-  // Flush synchronously (cancelling any scheduled frame first) before events
-  // that depend on the page's markdown being fully up to date — otherwise a
-  // page_done could commit while a token or two is still sitting in the
-  // buffer, one frame behind.
-  const flushDeltaBufferNow = useCallback(() => {
-    if (flushHandle.current !== null) {
-      cancelAnimationFrame(flushHandle.current);
-    }
-    applyDeltaBuffer();
-  }, [applyDeltaBuffer]);
-
-  const applySnapshot = useCallback(
-    (event: Extract<SseEvent, { type: "job_snapshot" | "job_stopped" }>) => {
-      flushDeltaBufferNow();
-      for (const page of event.pages) {
-        if (page.streaming) {
-          editedPages.current.delete(page.index);
-          editBases.current.delete(page.index);
-        }
-      }
-      rememberPersistedPages(event.pages.filter((page) => !page.streaming));
-      const edits = new Set(editedPages.current);
-      setPages((prev) => applyPageEvent(prev, event, edits));
-    },
-    [flushDeltaBufferNow, rememberPersistedPages],
-  );
-
-  const handleSseEvent = useCallback(
-    (event: SseEvent) => {
-      if (streamClosed.current) return;
-      if (event.type === "job_snapshot" || event.type === "job_stopped") {
-        applySnapshot(event);
-        setStreamReady(true);
-        if (event.type === "job_stopped") {
-          streamClosed.current = true;
-          setOcrStatus("stopped");
-        }
-      } else if (event.type === "page_started") {
-        flushDeltaBufferNow();
-        editedPages.current.delete(event.index);
-        editBases.current.delete(event.index);
-        // Mark the page streaming, but do NOT move the user's view — auto-jumping
-        // pages mid-OCR (or while they're editing) is disorienting. They navigate
-        // via the tab bar; the dots there show which pages are done.
-        setPages((prev) => applyPageEvent(prev, event));
-      } else if (event.type === "page_delta") {
-        const current = deltaBuffer.current.get(event.index) ?? "";
-        deltaBuffer.current.set(event.index, current + event.text);
-        if (flushHandle.current === null) {
-          flushHandle.current = requestAnimationFrame(applyDeltaBuffer);
-        }
-      } else if (event.type === "page_done") {
-        flushDeltaBufferNow();
-        rememberPersistedPages([{ index: event.index, markdown: event.markdown, done: true }]);
-        setPages((prev) => applyPageEvent(prev, event));
-      } else if (event.type === "job_done") {
-        flushDeltaBufferNow();
-        streamClosed.current = true;
-        setOcrStatus("done");
-      } else if (event.type === "error") {
-        flushDeltaBufferNow();
-        streamClosed.current = true;
-        rememberPersistedPages(event.pages);
-        const edits = new Set(editedPages.current);
-        setPages((prev) => applyPageEvent(prev, event, edits));
-        setStreamError(event.message);
-        setOcrStatus("error");
-      }
-    },
-    [applyDeltaBuffer, applySnapshot, flushDeltaBufferNow, rememberPersistedPages],
-  );
-
-  useJobStream(
-    initialLoading || loadError !== null || ocrStatus !== "running" ? null : jobId,
-    handleSseEvent,
-    undefined,
-    () => {
-      if (streamClosed.current) return;
-      flushDeltaBufferNow();
-      streamClosed.current = true;
-      setStreamReady(false);
-      setOcrStatus("disconnected");
-      setStreamError("Connection to the OCR stream was lost.");
-    },
-  );
-
-  const handleStop = async () => {
-    setPendingAction("stop");
-    setStreamError(null);
-    try {
-      const job = await stopJob(jobId);
-      streamClosed.current = true;
-      applySnapshot({ type: "job_snapshot", pages: savedPages(job.pages) });
-      if (job.status === "running" || job.status === "pending") {
-        setOcrStatus("disconnected");
-        setStreamError("OCR was resumed. Reconnect to see its progress.");
-      } else {
-        setOcrStatus(job.status);
-      }
-    } catch (err) {
-      setStreamError(err instanceof Error ? err.message : "Couldn't stop OCR.");
-    } finally {
-      setPendingAction(null);
-    }
-  };
-
-  const reconnect = () => {
-    streamClosed.current = false;
-    setStreamError(null);
-    setStreamReady(false);
-    setOcrStatus("running");
-  };
-
-  const restartOcr = () => {
-    for (const page of pages) {
-      if (!page.done) {
-        editedPages.current.delete(page.index);
-        editBases.current.delete(page.index);
-      }
-    }
-    reconnect();
-  };
-
-  const handleResume = async () => {
-    setPendingAction("resume");
-    setStreamError(null);
-    try {
-      await resumeJob(jobId);
-      restartOcr();
-    } catch (err) {
-      setStreamError(err instanceof Error ? err.message : "Couldn't resume OCR.");
-    } finally {
-      setPendingAction(null);
-    }
-  };
-
-  // ── Auto-save ────────────────────────────────────────────────────────────
-  //
-  // scheduleSave/savePage/handleMarkdownChange are wrapped in useCallback so
-  // MarkdownEditor's onChange prop (built from handleMarkdownChange below,
-  // bound to the active page) stays referentially stable across renders that
-  // don't change the active page. Without this, a fresh closure every render
-  // would defeat React.memo on MarkdownEditor — the whole point of the memo
-  // boundary is skipping re-render/re-parse for a page that hasn't changed.
-
-  const savePage = useCallback(
-    (pageIndex: number) => {
-      const edit = pendingSaves.current.get(pageIndex);
-      if (!edit) return;
-      pendingSaves.current.delete(pageIndex);
-      saveTimers.current.delete(pageIndex);
-
-      // An older request must finish before this edit can write the same page.
-      const previous = saveRequests.current.get(pageIndex) ?? Promise.resolve();
-      const request: Promise<void> = previous.then(async () => {
-        let failure: SaveStatus | undefined;
-        try {
-          await updatePageMarkdown(jobId, pageIndex, edit.markdown, edit.base.expectedDone, edit.base.expectedText);
-          // A queued edit in this Review session can build on its acknowledged predecessor.
-          edit.base.expectedText = edit.markdown;
-        } catch (err) {
-          failure = { type: "error", message: err instanceof Error ? err.message : "Save failed.", edit };
-        }
-        if (saveRequests.current.get(pageIndex) !== request) return;
-        saveRequests.current.delete(pageIndex);
-        if (pendingSaves.current.has(pageIndex)) return;
-        setPageSaves((prev) => {
-          const statuses = new Map(prev);
-          if (failure) statuses.set(pageIndex, failure);
-          else statuses.delete(pageIndex);
-          return statuses;
-        });
-      });
-      saveRequests.current.set(pageIndex, request);
-    },
-    [jobId],
-  );
-
-  const scheduleSave = useCallback(
-    (pageIndex: number, edit: PageEdit) => {
-      setPageSaves((prev) => new Map(prev).set(pageIndex, { type: "saving" }));
-      const existing = saveTimers.current.get(pageIndex);
-      if (existing !== undefined) clearTimeout(existing);
-      pendingSaves.current.set(pageIndex, edit);
-      const timer = setTimeout(() => savePage(pageIndex), 800);
-      saveTimers.current.set(pageIndex, timer);
-    },
-    [savePage],
-  );
-
-  const handleMarkdownChange = useCallback(
-    (page: StreamPage, markdown: string) => {
-      const base = editBases.current.get(page.index);
-      if (!base || base.expectedDone !== page.done) return;
-      editedPages.current.add(page.index);
-      setPages((prev) =>
-        prev.map((item) => (item.index === page.index ? { ...item, markdown } : item)),
-      );
-      scheduleSave(page.index, { markdown, base });
-    },
-    [scheduleSave],
-  );
+  const {
+    pages, binding, ocrStatus, streamReady, pendingAction, streamError, loadError, initialLoading,
+    pageSaves, editPage, retrySave, retryLoad, reconnect, dismissStreamError, stop, resume,
+  } = useReviewJob(jobId);
 
   const active = pages.find((page) => page.index === activePage);
   const activeEditable =
@@ -343,35 +54,13 @@ export function Review({
     canEditReviewPage(ocrStatus, active) &&
     (active.done || pendingAction === null);
 
-  // Bound to the active page, so it's a new reference only when the user
-  // switches pages — not on every render triggered by streaming elsewhere.
+  // Keep the editor callback stable when only another page receives OCR text.
   const handleActiveMarkdownChange = useCallback(
     (value: string) => {
-      if (activeEditable && active) handleMarkdownChange(active, value);
+      if (activeEditable && active) editPage(active, value);
     },
-    [active, activeEditable, handleMarkdownChange],
+    [active, activeEditable, editPage],
   );
-
-  // On unmount, flush any debounced-but-unsaved edit before clearing its timer.
-  // Otherwise navigating to Export within the 800 ms window silently drops the
-  // last edit. Capture the Map refs now so cleanup closes over the same instances.
-  useEffect(() => {
-    const timers = saveTimers.current;
-    const pending = pendingSaves.current;
-    return () => {
-      timers.forEach(clearTimeout);
-      pending.forEach((_, pageIndex) => savePage(pageIndex));
-      // Cancel any scheduled delta-buffer flush — it's display-only state, not
-      // a save, so it needs cancelling (not flushing) to avoid a post-unmount
-      // setPages call.
-      if (flushHandle.current !== null) {
-        cancelAnimationFrame(flushHandle.current);
-        flushHandle.current = null;
-      }
-    };
-  }, [savePage]);
-
-  // ── Rendering ────────────────────────────────────────────────────────────
 
   const doneCount = pages.filter((p) => p.done).length;
   const progress = pageCount > 0 ? doneCount / pageCount : 0;
@@ -389,9 +78,14 @@ export function Review({
     return () => onExportReadyChange(false);
   }, [exportReady, onExportReadyChange]);
   const progressText = `${doneCount} / ${pageCount} pages transcribed.`;
+  const paused = ocrStatus === "stopped" || ocrStatus === "error";
+  const canChooseProvider = paused && Boolean(selection && (
+    selection.provider_id !== binding?.provider_id || selection.model !== binding?.model ||
+    selection.account_id !== (binding?.account_id ?? null)
+  ));
   const statusText = {
     running: `${pendingAction === "stop" ? "Stopping OCR…" : "OCR running…"} ${progressText}`,
-    stopped: `OCR stopped. ${progressText}`,
+    stopped: binding ? `OCR stopped. ${progressText}` : `Choose an OCR provider and model to continue. ${progressText}`,
     done: `OCR complete. ${progressText}`,
     error: "OCR failed. Check the selected provider and model.",
     disconnected: "OCR disconnected. Reconnect to see current progress.",
@@ -401,6 +95,15 @@ export function Review({
     hasIncompleteText && (ocrStatus === "stopped" || ocrStatus === "error")
       ? "Restarting OCR replaces unfinished text."
       : null;
+  function selectionLabel(ocr: OcrSelection) {
+    const provider = providers?.find(({ id }) => id === ocr.provider_id);
+    if (ocr.provider_id !== CHATGPT_PROVIDER_ID) {
+      return `${provider?.display_name ?? ocr.provider_id} · ${ocr.model}`;
+    }
+    const account = provider?.accounts?.find(({ id }) => id === ocr.account_id);
+    const model = selection?.account_id === ocr.account_id ? provider?.model_names?.[ocr.model] : undefined;
+    return `ChatGPT plan · ${account?.label ?? "Saved account"} · ${model ?? ocr.model}`;
+  }
 
   if (initialLoading) {
     return (
@@ -416,14 +119,7 @@ export function Review({
         <h2 className="font-serif text-lg font-medium text-primary">{jobName}</h2>
         <p className="text-sm text-secondary" role="alert">{loadError}</p>
         <div className="flex flex-wrap gap-2">
-          <button
-            className="btn-primary"
-            onClick={() => {
-              setInitialLoading(true);
-              setLoadError(null);
-              setLoadAttempt((attempt) => attempt + 1);
-            }}
-          >
+          <button className="btn-primary" onClick={retryLoad}>
             Retry load
           </button>
           <button className="btn-secondary" onClick={onBack}>Back to Import</button>
@@ -437,13 +133,17 @@ export function Review({
     <div className="flex flex-col gap-4 w-full">
       {/* Header row */}
       <div className="flex items-center gap-4 flex-wrap">
-        <div className="flex-1 min-w-0">
+        <div className="min-w-0 basis-full sm:flex-1">
           <h2 className="font-serif text-lg font-medium text-primary truncate">{jobName}</h2>
           <p className="text-xs text-muted mt-0.5" role="status">
             {statusText}
             {savingEdits && " Saving edits…"}
             {restartNotice && ` ${restartNotice}`}
           </p>
+          {binding && <p className="text-xs text-muted mt-0.5 break-words">{selectionLabel(binding)}</p>}
+          {binding?.provider_id === CHATGPT_PROVIDER_ID && (
+            <p className="text-xs mt-0.5"><ChatGPTUsageLink /></p>
+          )}
         </div>
 
         {/* Progress bar */}
@@ -470,17 +170,17 @@ export function Review({
         </div>
 
         {ocrStatus === "running" && (
-          <button className="btn-secondary" onClick={handleStop} disabled={!streamReady || pendingAction !== null}>
+          <button className="btn-secondary" onClick={stop} disabled={!streamReady || pendingAction !== null}>
             {pendingAction === "stop" ? "Stopping…" : "Stop"}
           </button>
         )}
-        {ocrStatus === "stopped" && (
-          <button className="btn-secondary" onClick={handleResume} disabled={pendingWork}>
+        {ocrStatus === "stopped" && binding && (
+          <button className="btn-secondary" onClick={() => resume()} disabled={pendingWork}>
             {pendingAction === "resume" ? "Resuming…" : "Resume OCR"}
           </button>
         )}
-        {ocrStatus === "error" && (
-          <button className="btn-secondary" onClick={handleResume} disabled={pendingWork}>
+        {ocrStatus === "error" && binding && (
+          <button className="btn-secondary" onClick={() => resume()} disabled={pendingWork}>
             {pendingAction === "resume" ? "Retrying…" : "Retry OCR"}
           </button>
         )}
@@ -506,14 +206,29 @@ export function Review({
 
       {/* Errors */}
       {streamError && (
-        <ErrorBanner message={`OCR error: ${streamError}`} onDismiss={() => setStreamError(null)} />
+        <ErrorBanner message={`OCR error: ${streamError}`} onDismiss={dismissStreamError} />
+      )}
+      {canChooseProvider && selection && (
+        <button
+          className="btn-secondary self-start"
+          onClick={() => resume(selection)}
+          disabled={pendingWork || selectingProvider}
+        >
+          Continue with {selectionLabel(selection)}
+        </button>
+      )}
+      {paused && needsProviderAccount && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className="btn-secondary" disabled>Continue with selected provider</button>
+          <p className="text-sm text-secondary">Choose an account in the provider menu to continue.</p>
+        </div>
       )}
       {Array.from(pageSaves, ([index, save]) => {
         if (save.type !== "error") return null;
         return (
           <div className="flex items-center justify-between gap-3" key={index} role="alert">
             <p className="text-sm text-secondary">Couldn't save page {index}. {save.message}</p>
-            <button className="btn-secondary" onClick={() => scheduleSave(index, save.edit)}>
+            <button className="btn-secondary" onClick={() => retrySave(index)}>
               Retry save
             </button>
           </div>

@@ -4,7 +4,7 @@ This file is the source of truth for working in this repository. Follow the glob
 
 ## 1. Project overview
 
-marginalia turns handwritten Kindle Scribe notebooks into Obsidian Markdown. It imports PDFs from a synced folder or drag and drop, transcribes pages through local or cloud OCR, lets the user review the image beside editable Markdown, and exports notes while preserving folder structure. Daily use is through the local app.
+Marginalia is a local app that turns handwritten PDFs into Markdown. It imports PDFs from a scanned folder or by drag and drop, transcribes pages with local or cloud OCR, and shows each page beside its editable transcript. Export writes Markdown files to a chosen folder and mirrors relative paths for folder imports. An Obsidian vault can be used as the destination, with optional wikilinks. Kindle Scribe PDF exports are tested. Other handwritten PDFs are potential inputs, and exports from other devices remain unverified.
 
 ## 2. Tech stack
 
@@ -18,9 +18,9 @@ marginalia turns handwritten Kindle Scribe notebooks into Obsidian Markdown. It 
 | Backend tests | pytest and pytest-asyncio |
 | PDF rendering | PyMuPDF |
 | Local OCR | Qwen3-VL through Ollama or LM Studio |
-| Cloud OCR | Claude Agent SDK and OpenAI-compatible Gemini endpoint |
+| Cloud OCR | Anthropic Messages, Gemini API, and ChatGPT plan via the public Responses API (preview) |
 | Export | Jinja2 templates |
-| Frontend | Vite, React, TypeScript, Tailwind, GSAP |
+| Frontend | Vite, React, TypeScript, Tailwind, Web Animations API |
 | Streaming | FastAPI `StreamingResponse` with SSE |
 
 ## 3. Project structure
@@ -28,11 +28,11 @@ marginalia turns handwritten Kindle Scribe notebooks into Obsidian Markdown. It 
 ```text
 backend/marginalia/
   api/          FastAPI routes and request/response schemas
-  export/       Obsidian Markdown rendering and vault writes
+  export/       Markdown rendering and destination writes
   ingest/       PDF rendering and scan-folder enumeration
   jobs/         On-disk job state and OCR runner
   ocr/          OCR provider adapters and registry
-  structure/    Pure notebook-to-vault planning
+  structure/    Pure planning for Markdown export
 frontend/src/
   api/          Typed API client
   components/   Shared UI components
@@ -93,12 +93,12 @@ The Vite development server uses port 5173 and proxies `/api` to FastAPI on port
 - `frontend/src/api/client.ts` mirrors Pydantic schemas in `backend/marginalia/api/schemas.py`. Update both sides in the same issue branch when a request or response changes.
 - Wire-format fields remain `snake_case`; local frontend identifiers use `camelCase`.
 - OCR events use SSE at `GET /api/jobs/{id}/stream`. Keep event types and payloads aligned across `backend/marginalia/jobs`, `backend/marginalia/api/sse.py`, and `frontend/src/lib/sse.ts`.
-- OCR engines know nothing about FastAPI, job storage, SSE, or the vault. The structure mapper remains pure. Routers delegate business logic to backend services.
+- OCR engines know nothing about FastAPI, job storage, SSE, or the export destination. The structure mapper remains pure. Routers delegate business logic to backend services.
 
 ## 8. Code quality and safety
 
 - Keep functions small and single-purpose. Prefer explicit names, simple control flow, and existing standard-library or platform features.
-- Preserve user-edited vault notes. Export conflicts must be detected before writes, and path traversal must remain blocked.
+- Preserve user-edited Markdown files. Export conflicts must be detected before writes, and path traversal must remain blocked.
 - Treat a provider error or incomplete stream as a failed page. Do not mark partial OCR complete.
 - Keep blocking PDF rendering off the event loop. Preserve one-process local operation unless a measured need justifies more infrastructure.
 - Use tests for behavior changes and verify the actual execution path, not only helper assertions.

@@ -18,7 +18,8 @@ from typing import Final, cast
 
 from marginalia.jobs.service import PAGE_TIMEOUT_S, run_ocr
 from marginalia.jobs.store import JobRecord, JobStore
-from marginalia.ocr.engine import OCREngine
+from marginalia.ocr.engine import OCREngine, OCRSelection
+from marginalia.ocr.registry import ProviderSelectionError, engine_for_selection
 
 # Marks the end of a runner's event stream for every subscriber. A plain ``object()`` (not a dict)
 # so it can never collide with a real job event, which is always a dict with a "type" key.
@@ -47,7 +48,7 @@ def get_runner(job_id: str) -> RunnerState | None:
 
 def start_runner(
     store: JobStore,
-    engine: OCREngine,
+    engine: OCREngine | OCRSelection,
     job_id: str,
     prompt: str | None = None,
     page_timeout: float = PAGE_TIMEOUT_S,
@@ -81,7 +82,7 @@ async def stop_runner(store: JobStore, job_id: str) -> JobRecord:
 
 async def _run_and_publish(
     store: JobStore,
-    engine: OCREngine,
+    engine: OCREngine | OCRSelection,
     job_id: str,
     prompt: str | None,
     page_timeout: float,
@@ -91,6 +92,10 @@ async def _run_and_publish(
     try:
         if not state.stopping:
             try:
+                if isinstance(engine, OCRSelection):
+                    engine = await asyncio.to_thread(
+                        engine_for_selection, engine.provider_id, engine.model, account_id=engine.account_id
+                    )
                 async with aclosing(run_ocr(store, engine, job_id, prompt, page_timeout)) as events:
                     async for event in events:
                         _track_page(state, event)
@@ -102,6 +107,9 @@ async def _run_and_publish(
             except asyncio.CancelledError:
                 if not state.stopping:
                     raise
+            except ProviderSelectionError as error:
+                stopped = store.set_status(job_id, "stopped")
+                _publish(state, {"type": "job_stopped", "pages": _snapshot(stopped), "message": str(error)})
         if state.stopping:
             _publish_stopped(store, job_id, state)
     finally:
@@ -153,9 +161,9 @@ def _publish_stopped(store: JobStore, job_id: str, state: RunnerState) -> None:
         _publish(state, {"type": "job_stopped", "pages": _snapshot(stopped)})
 
 
-async def tail_job(store: JobStore, engine: OCREngine, job_id: str) -> AsyncGenerator[dict, None]:
+async def tail_job(store: JobStore, engine: OCREngine | None, job_id: str) -> AsyncGenerator[dict, None]:
     """Send current page state, then observe live OCR events until the run ends."""
-    record = store.load(job_id)
+    record = store.load(job_id) if engine is not None else store.prepare_review(job_id)
     if record.status == "stopped":
         yield {"type": "job_stopped", "pages": _snapshot(record)}
         return
@@ -167,7 +175,13 @@ async def tail_job(store: JobStore, engine: OCREngine, job_id: str) -> AsyncGene
         yield {"type": "error", "message": "OCR failed. Choose Retry OCR to try again.", "pages": _snapshot(record)}
         return
 
-    state = start_runner(store, engine, job_id)
+    state = get_runner(job_id)
+    if state is None:
+        binding = engine if engine is not None else record.binding
+        if binding is None:
+            yield {"type": "job_stopped", "pages": _snapshot(record)}
+            return
+        state = start_runner(store, binding, job_id)
     queue: asyncio.Queue[object] = asyncio.Queue()
     state.subscribers.add(queue)
     try:

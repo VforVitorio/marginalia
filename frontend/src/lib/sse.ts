@@ -15,7 +15,7 @@ export interface StreamPage {
 }
 
 export type SseEvent =
-  | { type: "job_snapshot" | "job_stopped"; pages: StreamPage[] }
+  | { type: "job_snapshot" | "job_stopped"; pages: StreamPage[]; message?: string }
   | { type: "page_started"; index: number }
   | { type: "page_delta"; index: number; text: string }
   | { type: "page_done"; index: number; markdown: string }

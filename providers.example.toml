@@ -1,7 +1,6 @@
-# Catalogue of OCR providers + secrets.
-# Copy this file to providers.toml (gitignored) and fill in your own values.
-# Day-to-day choices (vault, active model, strategies) are set from the UI, not here —
-# this is only the starting point and where API keys live.
+# OCR provider catalogue. Copy to providers.toml (ignored by Git) to customize.
+# The UI stores API keys in the operating system credential store. The optional
+# api_key fields below can be set manually if that store is unavailable.
 
 [[providers]]
 id = "ollama"
@@ -26,7 +25,8 @@ default_model = "gemini-2.0-flash"
 
 [[providers]]
 id = "claude"
-display_name = "Claude (cloud, subscription)"
+display_name = "Claude (cloud)"
 kind = "cloud"
-# No base_url or api_key: uses claude-agent-sdk authenticated by Claude Code.
+# Claude uses the public Anthropic Messages API.
+# api_key = "PUT_YOUR_ANTHROPIC_API_KEY_HERE"
 default_model = "claude-sonnet-4-6"

@@ -14,7 +14,7 @@ from collections.abc import AsyncIterator
 
 import httpx
 
-from marginalia.ocr.engine import EngineInfo, EngineKind
+from marginalia.ocr.engine import EngineInfo, EngineKind, OCRStreamError
 from marginalia.ocr.prompts import SYSTEM_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -26,10 +26,6 @@ logger = logging.getLogger(__name__)
 _CONNECT_TIMEOUT_S = 5.0
 _WRITE_TIMEOUT_S = 30.0
 _POOL_TIMEOUT_S = 10.0
-
-
-class OCRStreamError(RuntimeError):
-    """The provider failed to complete the transcription stream."""
 
 
 class OpenAICompatEngine:

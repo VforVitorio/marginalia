@@ -2,26 +2,27 @@
  * App — root of the marginalia SPA.
  *
  * Owns the three-step flow state machine: Import → Review → Export.
- * Animates step transitions with GSAP (slide + fade). Loads provider and
+ * Animates step transitions with browser animations. Loads provider and
  * settings data once and passes them down.
  *
  * Theme is managed by ThemeToggle (persisted to localStorage).
  */
 
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import gsap from "gsap";
 
 import {
+  CHATGPT_PROVIDER_ID,
   getProvidersStatus,
   getSettings,
   selectProvider,
-  type ProviderStatus,
+  type ProvidersStatusResponse,
   type Settings,
 } from "./api/client";
 import { loadActiveJob, saveActiveJob } from "./lib/activeJob";
-import { prefersReducedMotion } from "./lib/motion";
+import { animateStepSwap, prefersReducedMotion } from "./lib/motion";
 
 import { StepIndicator } from "./components/StepIndicator";
+import { ChatGPTPlanNotice } from "./components/ChatGPTPanel";
 import { ProviderPicker } from "./components/ProviderPicker";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { OnboardingModal } from "./components/OnboardingModal";
@@ -66,11 +67,24 @@ export default function App() {
   const exportStepAvailable = step === "export" || reviewExportReady;
   const maxStep = activeJob ? (exportStepAvailable ? STEP_INDEX.export : STEP_INDEX.review) : STEP_INDEX.import;
 
-  const [status, setStatus] = useState<ProviderStatus[] | null>(null);
+  const [providerSnapshot, setProviderSnapshot] = useState<ProvidersStatusResponse | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [providersLoading, setProvidersLoading] = useState(true);
   const [providerSelectPending, setProviderSelectPending] = useState(false);
   const [providerSelectError, setProviderSelectError] = useState<string | null>(null);
+  const providerRequest = useRef(0);
+
+  const activeProvider = providerSnapshot?.settings_readable ? providerSnapshot.active : null;
+  const shownProvider = providerSnapshot?.providers.find(({ id }) => id === activeProvider);
+  const shownAccount = shownProvider?.requires_account ? providerSnapshot?.active_account_id ?? null : null;
+  const needsProviderAccount = Boolean(shownProvider?.requires_account && !shownAccount);
+  const chatGPTNeedsSetup = shownProvider?.id === CHATGPT_PROVIDER_ID && shownProvider.state !== "ready";
+  const showChatGPTPlanNotice = providerSnapshot?.providers.some(({ id, plan_notice }) =>
+    id === CHATGPT_PROVIDER_ID && plan_notice
+  );
+  const shownSelection = shownProvider?.current_model?.trim() && !needsProviderAccount && !chatGPTNeedsSetup
+    ? { provider_id: shownProvider.id, model: shownProvider.current_model, account_id: shownAccount }
+    : null;
 
   // First-run onboarding gate — cleared to false once the user sees it.
   const [showOnboarding, setShowOnboarding] = useState<boolean>(
@@ -79,6 +93,9 @@ export default function App() {
 
   // Ref for the animated step container.
   const stepContainerRef = useRef<HTMLDivElement>(null);
+  const cancelStepAnimation = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => cancelStepAnimation.current?.(), []);
 
   // ── Bootstrap: load settings + providers ────────────────────────────────
 
@@ -87,11 +104,15 @@ export default function App() {
     // (FE-17) — nothing to do here.
 
     // Non-blocking — render the Import step even if backend is down.
+    let active = true;
+    const requestId = ++providerRequest.current;
     Promise.allSettled([getProvidersStatus(), getSettings()]).then(([prov, sett]) => {
-      if (prov.status === "fulfilled") setStatus(prov.value.providers);
+      if (!active) return;
+      if (prov.status === "fulfilled" && requestId === providerRequest.current) setProviderSnapshot(prov.value);
       if (sett.status === "fulfilled") setSettings(sett.value);
       setProvidersLoading(false);
     });
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -104,7 +125,7 @@ export default function App() {
     return () => window.removeEventListener("beforeunload", warnBeforeUnload);
   }, [reviewHasPendingWork]);
 
-  // ── GSAP step transition ─────────────────────────────────────────────────
+  // ── Step transition ──────────────────────────────────────────────────────
 
   function canLeaveReview() {
     return step !== "review" || !reviewHasPendingWorkRef.current;
@@ -118,33 +139,21 @@ export default function App() {
     if (!transitionAllowed()) return;
     const el = stepContainerRef.current;
 
-    // No container or reduced motion → swap instantly. Still move focus into the
-    // new step so keyboard / screen-reader users follow the change (WCAG 2.4.3).
-    if (!el || prefersReducedMotion()) {
-      setStep(nextStep);
+    function swapStep() {
+      // A save or a lifecycle request can start while Review is fading out.
+      if (transitionAllowed()) setStep(nextStep);
       el?.focus({ preventScroll: true });
+    }
+
+    cancelStepAnimation.current?.();
+    cancelStepAnimation.current = null;
+    if (!el || prefersReducedMotion()) {
+      swapStep();
       return;
     }
 
-    // Exit current step.
-    gsap.to(el, {
-      opacity: 0,
-      y: nextStep === "import" ? 20 : -20, // back = down, forward = up
-      duration: 0.2,
-      ease: "power2.in",
-      onComplete: () => {
-        // A save or a lifecycle request can start while Review is fading out.
-        if (transitionAllowed()) setStep(nextStep);
-        // Move focus into the new step (keyboard / SR users follow the change).
-        el.focus({ preventScroll: true });
-        // Enter next step.
-        gsap.fromTo(
-          el,
-          { opacity: 0, y: nextStep === "import" ? -20 : 20 },
-          { opacity: 1, y: 0, duration: 0.25, ease: "power2.out" },
-        );
-      },
-    });
+    const exitY = nextStep === "import" ? 20 : -20;
+    cancelStepAnimation.current = animateStepSwap(el, exitY, 200, 250, swapStep);
   }
 
   // ── Event handlers ───────────────────────────────────────────────────────
@@ -196,14 +205,15 @@ export default function App() {
     setShowOnboarding(false);
   }
 
-  async function refreshProviders() {
+  const refreshProviders = useCallback(async () => {
+    const requestId = ++providerRequest.current;
     try {
       const fresh = await getProvidersStatus();
-      setStatus(fresh.providers);
+      if (requestId === providerRequest.current) setProviderSnapshot(fresh);
     } catch {
       // Backend unreachable — keep the last known status.
     }
-  }
+  }, []);
 
   /**
    * Selects a provider/model. Tracks a pending flag so ProviderPicker can show a
@@ -215,11 +225,11 @@ export default function App() {
    * Returns whether the selection succeeded so the picker only closes its
    * popover on success — on failure it stays open with the error visible.
    */
-  async function handleProviderSelect(providerId: string, model?: string): Promise<boolean> {
+  async function handleProviderSelect(providerId: string, model?: string, accountId?: string): Promise<boolean> {
     setProviderSelectPending(true);
     setProviderSelectError(null);
     try {
-      const updated = await selectProvider({ provider_id: providerId, model });
+      const updated = await selectProvider({ provider_id: providerId, model, account_id: accountId });
       setSettings(updated);
       await refreshProviders();
       return true;
@@ -235,6 +245,7 @@ export default function App() {
 
   return (
     <>
+      {showChatGPTPlanNotice && !showOnboarding && <ChatGPTPlanNotice onRefresh={refreshProviders} />}
       {showOnboarding && (
         <OnboardingModal onClose={handleOnboardingClose} />
       )}
@@ -267,8 +278,9 @@ export default function App() {
             {/* Controls */}
             <div className="order-2 sm:order-3 ml-auto sm:ml-0 flex items-center gap-2 flex-shrink-0">
               <ProviderPicker
-                status={status}
-                active={settings?.active_provider ?? null}
+                status={providerSnapshot?.providers ?? null}
+                active={activeProvider}
+                activeAccountId={providerSnapshot?.active_account_id ?? null}
                 loading={providersLoading}
                 selecting={providerSelectPending}
                 selectError={providerSelectError}
@@ -307,7 +319,7 @@ export default function App() {
           <div ref={stepContainerRef} tabIndex={-1} className="outline-none">
 
             {step === "import" && (
-              <Import onJobCreated={handleJobCreated} />
+              <Import selection={shownSelection} onJobCreated={handleJobCreated} />
             )}
 
             <Suspense
@@ -322,6 +334,10 @@ export default function App() {
                   jobId={activeJob.jobId}
                   jobName={activeJob.name}
                   pageCount={activeJob.pageCount}
+                  selection={shownProvider?.state === "ready" ? shownSelection : null}
+                  needsProviderAccount={needsProviderAccount}
+                  providers={providerSnapshot?.providers ?? null}
+                  selectingProvider={providerSelectPending}
                   onExport={handleGoExport}
                   onExportReadyChange={handleExportReadyChange}
                   onPendingWorkChange={handlePendingWorkChange}
@@ -347,7 +363,7 @@ export default function App() {
         {/* ── Footer ──────────────────────────────────────────────────── */}
         <footer className="border-t border-default py-4 text-center">
           <p className="text-2xs text-muted">
-            marginalia — Kindle Scribe → Obsidian
+            marginalia · Handwritten PDF to Markdown
           </p>
         </footer>
       </div>
